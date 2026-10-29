@@ -91,8 +91,18 @@ builder produced, with the host reset by `cleanup-blank.sh` first.
 
 `verify-k0s-bundle.sh` runs as part of the k0s bundle check.
 
-`verify-onboarding.sh` and `credflow-acceptance.sh` have **not** been run against a real
-pivot/member pair: that needs two machines that are up at the same time, which is the
-one thing this environment has never had. They pass `bash -n`, and the assertions were
-reviewed against the installer, the chart and the platform API, but that says nothing
-about behaviour.
+`verify-onboarding.sh` and `credflow-acceptance.sh` have now been run against a real
+pivot/member pair, on 2026-10-29: a pivot on ARM64 running the k0s platform
+(`10.211.55.5`) and a member on ARM64 running kubeadm (`10.211.55.6`).
+
+- `verify-onboarding.sh`: **16 of 16 checks passed** — the member is managed, warden is
+  Running, the admin reads through the proxy, the non-admin gets 200 in its own namespace
+  and 403 in `default` and `kube-system`, and is not a platform administrator.
+- `credflow-acceptance.sh`: **15 flows succeeded, none refused** — including the create
+  and the delete of the space it created.
+
+One precondition the run exposed: the space create is refused by
+`vresourcequota.kb.io` until `cuberesourcequota.quota.kubecube.io/<cluster>.<tenant>`
+exists **on the pivot**. Creating it on the member does not help — the sync manager
+treats pivot as the source of truth and collects local orphans — and a tenant created
+before its members joined has no such CR, so a space on those members cannot be created.
