@@ -46,8 +46,53 @@ that would make the check pass for the wrong reason. The full parameter list is
 in each script's header comment; `verify-k0s-bundle.sh`, `verify-onboarding.sh`
 and `block-egress.sh` also answer `-h`.
 
+## Joining a member: the runbook V9 still needs
+
+The onboarding pair is the one part never run against a real pivot and member, because
+it needs two machines at once: the pivot on one, a cluster to join on the other. When
+both exist, this is the whole sequence.
+
+On the member, with an offline bundle that matches its architecture:
+
+```bash
+# 1. a cluster to join, then the member side of the platform on it
+sudo bash /opt/kubecube-offline/entry.sh
+sudo INSTALL_KUBECUBE_MEMBER=true \
+     PIVOT_CUBE_HOST=<pivot-ip>:30443 \
+     PIVOT_KUBECONFIG=/root/.kube/config \
+     MEMBER_KUBECONFIG=/etc/kubernetes/admin.conf \
+     bash <bundle>/manifests/install_member.sh
+```
+
+On either host, against the pivot's API:
+
+```bash
+# 2. the member is registered, warden runs, an admin reads through the proxy,
+#    a non-admin gets its own namespace and is refused elsewhere
+sudo MEMBER_NAME=<member> ADMIN_PASS='<admin password>' VERIFY_PASS='<test password>' \
+  ./hack/verify-onboarding.sh
+
+# 3. the credential the platform uses carries the flows it performs — including the
+#    delete of the space it just created
+PIVOT_API=https://<pivot>:30443/api/v1/cube PIVOT_KUBECONFIG=/root/.kube/config \
+ADMIN_PASS='<admin password>' CLUSTER=<member> TENANT=<tenant> PROJECT=<project> \
+  ./hack/credflow-acceptance.sh
+```
+
+What each run has to end with: step 2 prints `PASSED` with the non-admin's 200/403 pair
+in its evidence directory, and step 3 exits 0 with no `GAP` lines — a `GAP` there names
+a verb the credential is missing, which is the defect the script exists to find.
+
 ## Status
 
-All scripts pass `bash -n`. They have not been run end to end against a cluster:
-the assertions were reviewed against the installer, the chart and the platform
-API, but a green `bash -n` says nothing about behaviour.
+The two offline acceptances have been run on this VM and pass: k0s on 2026-10-13 and
+again on 2026-10-29 for the kubeadm path and the k0s regression, each from a bundle the
+builder produced, with the host reset by `cleanup-blank.sh` first.
+
+`verify-k0s-bundle.sh` runs as part of the k0s bundle check.
+
+`verify-onboarding.sh` and `credflow-acceptance.sh` have **not** been run against a real
+pivot/member pair: that needs two machines that are up at the same time, which is the
+one thing this environment has never had. They pass `bash -n`, and the assertions were
+reviewed against the installer, the chart and the platform API, but that says nothing
+about behaviour.
