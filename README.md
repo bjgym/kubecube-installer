@@ -45,6 +45,11 @@ The bundle records what it carries in `bundle.env` (image tag, k0s version,
 Cilium version, CNI) and the checksum of every file in `bundle.manifest`; the
 installer verifies the files it installs against that manifest.
 
+Ingress is optional and is not shipped: the bundle carries no ingress-controller
+image, so an install comes up without one (`INGRESS_CONTROLLER_ENABLE="false"`).
+Set it to `true` on a cluster where you have brought the controller and its
+certgen images yourself; the installer warns when the bundle cannot supply them.
+
 To return a build host to "blank machine plus bundle" before an acceptance run:
 
 ```bash

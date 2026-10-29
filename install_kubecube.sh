@@ -74,6 +74,15 @@ function render_values() {
     metrics_server_image="metrics-server:${KUBECUBE_IMAGE_TAG}"
   fi
 
+  # Ingress is optional and is not part of the offline bundle: its arm64 images are not
+  # obtainable from this network or from the project's registry, so the subchart would
+  # sit in ImagePullBackOff and take the release down with it. An operator who has
+  # brought the two images themselves can turn it on; this says so instead of leaving
+  # them to discover it at the end of a fifteen-minute wait.
+  if [ "${INGRESS_CONTROLLER_ENABLE}" = "true" ]; then
+    clog warn "ingress is enabled, but the offline bundle carries no ingress images: the subchart needs the controller and its certgen from a source you supply"
+  fi
+
   clog info "render pivot values for kubecube chart values (image tag ${KUBECUBE_IMAGE_TAG})"
 cat > render-values.yaml <<EOF
 # pivot-value.yaml
@@ -138,7 +147,7 @@ global:
     frontend: "${FRONTEND_ENABLE}"
 
   dependencesEnable:
-    ingressController: "${INGRESS_CONTROLLER_ENABLE}" # set "true" to deploy if ingress is not already in cluster.
+    ingressController: "${INGRESS_CONTROLLER_ENABLE}" # optional: the bundle does not carry its images
     localPathStorage: "${LOCAL_PATH_STORAGE_ENABLE}"
     metricServer: "${metric_server}" # k0s ships its own, so this stays "false" there.
 
