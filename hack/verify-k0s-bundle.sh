@@ -166,6 +166,15 @@ if command -v "${HELM}" > /dev/null 2>&1; then
   else
     bad "kubecube chart does not lint"
   fi
+  # The one stale-chart failure this check can catch before the build host is wiped: a
+  # member's warden needs the role the chart grants it, and a bundle built from a chart
+  # older than 2026-10-16 carries the ServiceAccount without the role. The member then
+  # crash-loops and the pivot calls it abnormal, which is days away from the build.
+  if [ "$(grep -c 'name: warden-role' "${OUT}/charts/kubecube-chart/templates/agent-rbac.yaml" 2> /dev/null || true)" -ge 2 ]; then
+    ok "kubecube chart grants warden-agent its role"
+  else
+    bad "kubecube chart has no warden-role: a member's warden could not register"
+  fi
   "${HELM}" show chart "${OUT}/charts/cilium" 2> /dev/null | awk '/^(name|version):/ {printf "  %s\n", $0}' || true
   if "${HELM}" template cilium "${OUT}/charts/cilium" --namespace kube-system > /dev/null 2>&1; then
     ok "cilium chart renders"

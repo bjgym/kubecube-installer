@@ -443,3 +443,32 @@ check_cluster_cidrs() {
 
   clog info "cluster networks: pods ${pod}, services ${svc}"
 }
+# check_chart_grants_warden_role <rendered manifests>
+#
+# A member's warden registers itself by creating its Cluster CR on the pivot, and the
+# chart is what lets it: with no ClusterRole and binding every attempt is 403, the
+# registration gives up after fifteen seconds, and the warden exits instead of running.
+# That surfaces days later as a member the pivot calls "abnormal", with nothing on the
+# pivot to explain it — which is what a bundle built from a chart older than 2026-10-16
+# does, because the role entered the chart then while the ServiceAccount entered it
+# earlier.
+#
+# The check is on the rendered output, not on a version number: a version says what
+# somebody meant to ship, the manifest says what will be applied.
+function check_chart_grants_warden_role() {
+  local manifests=$1
+
+  if [ ! -f "${manifests}" ]; then
+    clog error "no rendered manifests at ${manifests} to check"
+    return 1
+  fi
+
+  if [ "$(grep -c 'name: warden-role' "${manifests}" || true)" -lt 2 ]; then
+    clog error "the chart does not grant warden-agent its role: the rendered output has no warden-role ClusterRole and binding"
+    clog error "a member installed from this bundle gets a warden that cannot register, exits after its 15s deadline, and leaves the member abnormal"
+    clog error "the role is in kubecube-chart templates/agent-rbac.yaml since 2026-10-16; rebuild the bundle from a workspace whose chart has it"
+    return 1
+  fi
+
+  return 0
+}

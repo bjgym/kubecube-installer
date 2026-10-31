@@ -194,6 +194,18 @@ function wait_platform_ready() {
 
 render_values
 
+# Render once before installing. A chart that cannot render would fail the install anyway,
+# and a chart that renders without the warden's role installs a platform whose members
+# cannot register: their warden gets 403, gives up after its deadline, and the member goes
+# abnormal days later with nothing on the pivot to explain it. Both are cheaper to catch
+# here than after a fifteen-minute wait.
+clog info "checking the chart before installing it"
+if ! /usr/local/bin/helm template kubecube /etc/kubecube/kubecube-chart -n "${INSTALL_NAMESPACE}" -f ./render-values.yaml > ./rendered-manifests.yaml; then
+  clog error "the chart at /etc/kubecube/kubecube-chart does not render with this bundle's values"
+  exit 1
+fi
+check_chart_grants_warden_role ./rendered-manifests.yaml || exit 1
+
 clog info "deploy kubecube"
 /usr/local/bin/helm install kubecube -n ${INSTALL_NAMESPACE} --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml --wait --timeout 15m
 
