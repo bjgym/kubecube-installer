@@ -1,6 +1,12 @@
 # v1.4.0
 
 ## Feature
+- carry the MCP server in the offline bundle and in the rendered values:
+  `build-offline-bundle.sh` builds `cmd/kubecube-mcp` into the bundle's `mcp`
+  image and stages it in `platform.tar`, and `install_kubecube.sh` renders
+  `global.images.mcp` together with `global.componentsEnable.mcp="false"`. The
+  component is therefore off by default, and turning it on after the install
+  needs no registry: the image the switch asks for is already on the target
 - install the member side of onboarding: `INSTALL_KUBECUBE_MEMBER="true"` renders
   the same chart with the pivot's own components off and the warden pointing at
   `PIVOT_CUBE_HOST`, so a cluster joins a pivot that is already running. The

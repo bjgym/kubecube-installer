@@ -106,6 +106,12 @@ global:
     wardenInit: warden-init:${KUBECUBE_IMAGE_TAG}
     audit: audit:${KUBECUBE_IMAGE_TAG}
     webconsole: webconsole:${KUBECUBE_IMAGE_TAG}
+    # The MCP server image is in the bundle but the component stays off: its
+    # entry point needs a token secret and the frontend proxy, which the chart
+    # only renders together. An operator turns it on with
+    # --set-string global.componentsEnable.mcp=true after installing the chart;
+    # the image is here so that switch needs no registry.
+    mcp: mcp:${KUBECUBE_IMAGE_TAG}
     cloudshell: cloudshell:${KUBECUBE_IMAGE_TAG}
     frontend: frontend:${KUBECUBE_IMAGE_TAG}
     dependenceJob: warden-dependence:${KUBECUBE_IMAGE_TAG}
@@ -145,6 +151,9 @@ global:
     webconsole: "true"
     cloudshell: "${CLOUDSHELL_ENABLE}"
     frontend: "${FRONTEND_ENABLE}"
+    # Default off, like the chart default it overrides; the offline bundle does
+    # carry the image (see images.mcp above), so turning it on needs no network.
+    mcp: "false"
 
   dependencesEnable:
     ingressController: "${INGRESS_CONTROLLER_ENABLE}" # optional: the bundle does not carry its images

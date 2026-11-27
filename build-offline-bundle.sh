@@ -438,6 +438,15 @@ function build_platform_images() {
   thin_image kubecube cube "${WORKSPACE}/KubeCube"
   thin_image warden warden "${WORKSPACE}/KubeCube"
 
+  # The MCP server is built and staged unconditionally, even though the chart
+  # installs it only when componentsEnable.mcp is on (it is off by default). A
+  # bundle serves an operator who has no registry to pull from and who may turn
+  # the component on after the install, so carrying the image is what makes
+  # that switch usable; staging it on a build host's environment variable would
+  # put the decision where the target cannot see it.
+  go_build "${WORKSPACE}/KubeCube" -o mcp ./cmd/kubecube-mcp
+  thin_image mcp mcp "${WORKSPACE}/KubeCube"
+
   go_build "${WORKSPACE}/kubecube-audit" -o audit .
   thin_image audit audit "${WORKSPACE}/kubecube-audit"
 
@@ -729,6 +738,7 @@ function save_images() {
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-init:${IMAGE_TAG}"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/audit:${IMAGE_TAG}"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/webconsole:${IMAGE_TAG}"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/mcp:${IMAGE_TAG}"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cfssl:${IMAGE_TAG}"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/bitnami-kubectl:${IMAGE_TAG}"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cloudshell:${IMAGE_TAG}"
