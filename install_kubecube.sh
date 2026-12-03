@@ -108,6 +108,12 @@ global:
     webconsole: webconsole:${KUBECUBE_IMAGE_TAG}
     cloudshell: cloudshell:${KUBECUBE_IMAGE_TAG}
     frontend: frontend:${KUBECUBE_IMAGE_TAG}
+    agentenv: agentenv:${KUBECUBE_IMAGE_TAG}
+    envd: agentenv-envd:${KUBECUBE_IMAGE_TAG}
+    agentenvBrowser: agentenv-browser:${KUBECUBE_IMAGE_TAG}
+    agentenvRuntimeNodePython: agentenv-runtime-node-python:${KUBECUBE_IMAGE_TAG}
+    agentenvRuntimeJava: agentenv-runtime-java:${KUBECUBE_IMAGE_TAG}
+    agentenvRuntimeGo: agentenv-runtime-go:${KUBECUBE_IMAGE_TAG}
     dependenceJob: warden-dependence:${KUBECUBE_IMAGE_TAG}
     ingressController: ingress-nginx-controller:${KUBECUBE_IMAGE_TAG}
     ingressControllerJob: ingress-nginx-kube-webhook-certgen:${KUBECUBE_IMAGE_TAG}
@@ -145,6 +151,7 @@ global:
     webconsole: "true"
     cloudshell: "${CLOUDSHELL_ENABLE}"
     frontend: "${FRONTEND_ENABLE}"
+    agentenv: "${AGENTENV_ENABLE:-false}"
 
   dependencesEnable:
     ingressController: "${INGRESS_CONTROLLER_ENABLE}" # optional: the bundle does not carry its images

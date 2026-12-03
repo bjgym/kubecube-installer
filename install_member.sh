@@ -137,7 +137,7 @@ function open_member_apiserver() {
 # The pivot's JWT secret, written into both of the keys that have to agree. The
 # default is the chart's own default, which is what a pivot installed without
 # overriding it uses.
-PIVOT_JWT_SECRET=${PIVOT_JWT_SECRET:-56F0D8DB90241C6E}
+PIVOT_JWT_SECRET=${PIVOT_JWT_SECRET:-CHANGE_ME_DEV_JWT_SECRET}
 
 # render_values takes the two kubeconfigs to embed. It is called twice: once with
 # the operator's own credentials, which is what creates the ServiceAccounts and

@@ -51,6 +51,7 @@ NGINX_VERSION=${NGINX_VERSION:-1.27}
 # written into the bundle's install.conf. A bundle whose workspace has no
 # kubecube-front is still a valid bundle, with the feature off.
 FRONTEND_ENABLE=${FRONTEND_ENABLE:-false}
+BUNDLE_AGENTENV_ENABLE=${AGENTENV_ENABLE:-}
 
 INSTALLER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -61,12 +62,14 @@ INSTALLER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
 source <(sed 's/\r$//' "${INSTALLER_DIR}/install.conf")
 
-# The repository's install.conf is the default. These two can still be chosen
+# The repository's install.conf is the default. These settings can still be chosen
 # per bundle from the environment, which is how one build host produces both a
-# k0s bundle and a kubeadm bundle without editing the repository between runs.
-# They are read after the file is sourced, so the environment wins over it.
+# k0s bundle and a kubeadm bundle (with or without agentenv) without editing the
+# repository between runs. They are read after the file is sourced, so the
+# environment wins over install.conf.
 KUBERNETES_DISTRO=${BUNDLE_DISTRO:-${KUBERNETES_DISTRO}}
 KUBERNETES_VERSION=${BUNDLE_KUBERNETES_VERSION:-${KUBERNETES_VERSION}}
+AGENTENV_ENABLE=${BUNDLE_AGENTENV_ENABLE:-${AGENTENV_ENABLE:-false}}
 
 # The minimal-mode guard lives in Main(), not here: BUNDLE_MINIMAL is not reliable this
 # early - install.conf is sourced just above and can clear it - so a check placed here
@@ -449,6 +452,7 @@ function build_platform_images() {
   build_kubectl_image
   build_cloudshell_image
   build_frontend_image
+  build_agentenv_images
 
   log "retagging the local path provisioner"
   pull_with_fallback "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/rancher-local-path-provisioner:${IMAGE_TAG}" \
@@ -618,6 +622,69 @@ function build_frontend_image() {
   fi
 }
 
+function build_agentenv_images() {
+  if [ "${AGENTENV_ENABLE}" != "true" ]; then
+    return 0
+  fi
+
+  local ctx="${WORKSPACE}/kubecube-agentenv"
+  if [ ! -f "${ctx}/Dockerfile" ]; then
+    warn "no ${ctx}/Dockerfile: skipping agentenv images, AGENTENV_ENABLE reset to false"
+    AGENTENV_ENABLE="false"
+    return 0
+  fi
+
+  log "building the agentenv control plane image (${ARCH})"
+  docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:${IMAGE_TAG}" \
+    --build-arg "BUILDPLATFORM=linux/${ARCH}" \
+    -f "${ctx}/Dockerfile" "${ctx}"
+
+  local target
+  for target in envd browser runtime-node-python runtime-java runtime-go; do
+    local df="${ctx}/images/${target}/Dockerfile"
+    if [ -f "${df}" ]; then
+      log "building agentenv-${target} image (${ARCH})"
+      docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-${target}:${IMAGE_TAG}" \
+        --build-arg "BUILDPLATFORM=linux/${ARCH}" \
+        -f "${df}" "${ctx}"
+    fi
+  done
+
+  # Pull upstream helper and bundled-database images required by agentenv.
+  local upstream_images=(
+    "docker.io/library/postgres:16-alpine|docker.1ms.run/library/postgres:16-alpine|docker.io/library/postgres:16-alpine"
+    "docker.io/library/redis:7.2-alpine|docker.1ms.run/library/redis:7.2-alpine|docker.io/library/redis:7.2-alpine"
+    "docker.io/alpine/git:2.45.2|docker.1ms.run/alpine/git:2.45.2|docker.io/alpine/git:2.45.2"
+    "docker.io/alpine/socat:latest|docker.1ms.run/alpine/socat:latest|docker.io/alpine/socat:latest"
+  )
+  local entry target_img mirror_img orig_img
+  for entry in "${upstream_images[@]}"; do
+    IFS='|' read -r target_img mirror_img orig_img <<< "${entry}"
+    log "staging agentenv upstream image ${target_img}"
+    if ! (pull_with_fallback "${target_img}" "${mirror_img}" "${orig_img}"); then
+      warn "could not pull ${target_img}"
+    fi
+  done
+
+  # Build custom middleware kit images from their checked-in Dockerfiles when available.
+  local kit_builds=(
+    "mysql|mysql-custom:8-1"
+    "postgresql|postgres-custom:14"
+    "redis|redis-custom:7.2"
+    "minio|minio-custom:latest"
+  )
+  local kit_dir kit_tag
+  for entry in "${kit_builds[@]}"; do
+    IFS='|' read -r kit_dir kit_tag <<< "${entry}"
+    if [ -f "${ctx}/kits/${kit_dir}/Dockerfile" ] && ! docker image inspect "${kit_tag}" > /dev/null 2>&1; then
+      log "building local middleware kit image ${kit_tag}"
+      if ! docker build -t "${kit_tag}" "${ctx}/kits/${kit_dir}"; then
+        warn "could not build optional middleware kit image ${kit_tag}"
+      fi
+    fi
+  done
+}
+
 # --------------------------------------------------- k0s component images
 
 # k0s_component_images lists the images k0s itself pulls for this configuration.
@@ -758,6 +825,36 @@ function save_images() {
   done < <(cilium_images)
 
   save_archive "${OUT}/images/platform.tar" "${platform_images[@]}"
+  if [ "${AGENTENV_ENABLE}" = "true" ]; then
+    local agentenv_images=(
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-envd:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-browser:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:${IMAGE_TAG}"
+      "docker.io/library/postgres:16-alpine"
+      "docker.io/library/redis:7.2-alpine"
+      "docker.io/alpine/git:2.45.2"
+      "docker.io/alpine/socat:latest"
+      "mysql-custom:8-1"
+      "postgres-custom:14"
+      "redis-custom:7.2"
+      "minio-custom:latest"
+    )
+    local existing_agentenv_images=()
+    local img
+    for img in "${agentenv_images[@]}"; do
+      if docker image inspect "${img}" > /dev/null 2>&1; then
+        existing_agentenv_images+=("${img}")
+      else
+        warn "agentenv image ${img} not present locally; load incrementally after install"
+      fi
+    done
+    if [ "${#existing_agentenv_images[@]}" -gt 0 ]; then
+      save_archive "${OUT}/images/agentenv.tar" "${existing_agentenv_images[@]}"
+    fi
+  fi
   save_archive "${OUT}/images/k0s-components.tar" "${k0s_images[@]}"
   save_archive "${OUT}/images/cilium.tar" "${cilium_image_list[@]}"
 
@@ -862,6 +959,7 @@ EOF
 # than a failed build.
 CLOUDSHELL_ENABLE="true"
 FRONTEND_ENABLE="${FRONTEND_ENABLE}"
+AGENTENV_ENABLE="${AGENTENV_ENABLE}"
 
 # The bundle carries no arm64 ingress-controller image, so the chart must not
 # install its subchart: it would sit in ImagePullBackOff and take the whole
