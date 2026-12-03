@@ -649,7 +649,7 @@ function build_agentenv_images() {
     -f "${ctx}/Dockerfile" "${ctx}"
 
   local target
-  for target in envd browser runtime-node-python runtime-java runtime-go; do
+  for target in envd browser runtime-node-python runtime-java runtime-go runtime-ubuntu; do
     local df="${ctx}/images/${target}/Dockerfile"
     if [ -f "${df}" ]; then
       log "building agentenv-${target} image (${ARCH})"
@@ -843,6 +843,7 @@ function save_images() {
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:${IMAGE_TAG}"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:${IMAGE_TAG}"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:${IMAGE_TAG}"
       "docker.io/library/postgres:16-alpine"
       "docker.io/library/redis:7.2-alpine"
       "docker.io/alpine/git:2.45.2"

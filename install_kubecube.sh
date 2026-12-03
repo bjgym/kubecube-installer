@@ -120,6 +120,7 @@ global:
     agentenvRuntimeNodePython: agentenv-runtime-node-python:${KUBECUBE_IMAGE_TAG}
     agentenvRuntimeJava: agentenv-runtime-java:${KUBECUBE_IMAGE_TAG}
     agentenvRuntimeGo: agentenv-runtime-go:${KUBECUBE_IMAGE_TAG}
+    agentenvRuntimeUbuntu: agentenv-runtime-ubuntu:${KUBECUBE_IMAGE_TAG}
     dependenceJob: warden-dependence:${KUBECUBE_IMAGE_TAG}
     ingressController: ingress-nginx-controller:${KUBECUBE_IMAGE_TAG}
     ingressControllerJob: ingress-nginx-kube-webhook-certgen:${KUBECUBE_IMAGE_TAG}

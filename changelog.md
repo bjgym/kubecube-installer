@@ -7,6 +7,9 @@
   `global.images.mcp` together with `global.componentsEnable.mcp="false"`. The
   component is therefore off by default, and turning it on after the install
   needs no registry: the image the switch asks for is already on the target
+- carry the Ubuntu agent runtime (`agentenv-runtime-ubuntu`) in the agentenv
+  image set and offline bundle; it backs the four built-in Multica runtime
+  templates seeded by the agentenv control plane
 - install the member side of onboarding: `INSTALL_KUBECUBE_MEMBER="true"` renders
   the same chart with the pivot's own components off and the warden pointing at
   `PIVOT_CUBE_HOST`, so a cluster joins a pivot that is already running. The
