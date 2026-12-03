@@ -600,8 +600,14 @@ function images_download() {
         # the archive does not carry, and containerd follows that index and
         # fails with "content digest ...: not found".
         ctr -n k8s.io images import "${OFFLINE_PKG_PATH}/offline_images.tar"
+        if [[ -f "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar" ]]; then
+          ctr -n k8s.io images import "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar"
+        fi
       else
         docker load < ${OFFLINE_PKG_PATH}/offline_images.tar
+        if [[ -f "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar" ]]; then
+          docker load < "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar"
+        fi
       fi
   else
       clog info "downloading images"
