@@ -665,6 +665,7 @@ function build_agentenv_images() {
     "docker.io/library/redis:7.2-alpine|docker.1ms.run/library/redis:7.2-alpine|docker.io/library/redis:7.2-alpine"
     "docker.io/alpine/git:2.45.2|docker.1ms.run/alpine/git:2.45.2|docker.io/alpine/git:2.45.2"
     "docker.io/alpine/socat:latest|docker.1ms.run/alpine/socat:latest|docker.io/alpine/socat:latest"
+    "docker.io/coredns/coredns:v1.11.1|docker.1ms.run/coredns/coredns:v1.11.1|docker.io/coredns/coredns:v1.11.1"
   )
   local entry target_img mirror_img orig_img
   for entry in "${upstream_images[@]}"; do
@@ -848,6 +849,7 @@ function save_images() {
       "docker.io/library/redis:7.2-alpine"
       "docker.io/alpine/git:2.45.2"
       "docker.io/alpine/socat:latest"
+      "docker.io/coredns/coredns:v1.11.1"
       "mysql-custom:8-1"
       "postgres-custom:14"
       "redis-custom:7.2"
