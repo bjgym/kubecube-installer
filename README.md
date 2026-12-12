@@ -2,6 +2,12 @@
 
 KubeCube installer is here for install kubecube by "all-in-one" way. More details follow [doc](https://www.kubecube.io/docs/installation-guide/).
 
+What the installer ends up running is drawn below:
+
+![architecture](./docs/architecture.png)
+
+The installer prepares the node, installs Kubernetes, pre-pulls the images listed in the chart's `images.list`, and then renders the chart. Which components that install contains is decided by `componentsEnable` in the values it renders, not by the installer itself — so the toggles that matter after an install are `global.componentsEnable.netmgmt` and `global.componentsEnable.agentenv`, both `"false"` unless turned on. See the [chart README](https://github.com/kubecube-io/kubecube-chart) for what each key adds.
+
 ## Quick start
 
 set version
