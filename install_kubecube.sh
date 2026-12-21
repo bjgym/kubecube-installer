@@ -30,10 +30,10 @@ if [ -z "${KUBECUBE_IMAGE_TAG}" ]; then
 fi
 
 if [ -z "${KUBECUBE_IMAGE_REGISTRY}" ]; then
-  KUBECUBE_IMAGE_REGISTRY="docker.io"
+  KUBECUBE_IMAGE_REGISTRY="docker-hub.gitee.work"
 fi
 if [ -z "${KUBECUBE_IMAGE_PROJECT}" ]; then
-  KUBECUBE_IMAGE_PROJECT="kubecube"
+  KUBECUBE_IMAGE_PROJECT="gitee-test"
 fi
 
 if [ "$(kubectl get nodes | wc -l)" -eq 2 ]
@@ -98,36 +98,36 @@ global:
     registry: ${KUBECUBE_IMAGE_REGISTRY}
     project: ${KUBECUBE_IMAGE_PROJECT}
 
-  # The images this installer put into the cluster, all built together and all
-  # carrying the same tag.
+  # Older bundles only record the common tag.
   images:
     kubecube: kubecube:${KUBECUBE_IMAGE_TAG}
     warden: warden:${KUBECUBE_IMAGE_TAG}
-    wardenInit: warden-init:${KUBECUBE_IMAGE_TAG}
-    audit: audit:${KUBECUBE_IMAGE_TAG}
-    webconsole: webconsole:${KUBECUBE_IMAGE_TAG}
+    wardenInit: warden-init:${KUBECUBE_WARDEN_INIT_TAG:-${KUBECUBE_IMAGE_TAG}}
+    audit: audit:${KUBECUBE_AUDIT_TAG:-${KUBECUBE_IMAGE_TAG}}
+    webconsole: webconsole:${KUBECUBE_WEBCONSOLE_TAG:-${KUBECUBE_IMAGE_TAG}}
     # The MCP server image is in the bundle but the component stays off: its
     # entry point needs a token secret and the frontend proxy, which the chart
     # only renders together. An operator turns it on with
     # --set-string global.componentsEnable.mcp=true after installing the chart;
     # the image is here so that switch needs no registry.
     mcp: mcp:${KUBECUBE_IMAGE_TAG}
-    cloudshell: cloudshell:${KUBECUBE_IMAGE_TAG}
-    frontend: frontend:${KUBECUBE_IMAGE_TAG}
-    agentenv: agentenv:${KUBECUBE_IMAGE_TAG}
-    envd: agentenv-envd:${KUBECUBE_IMAGE_TAG}
-    agentenvBrowser: agentenv-browser:${KUBECUBE_IMAGE_TAG}
-    agentenvRuntimeNodePython: agentenv-runtime-node-python:${KUBECUBE_IMAGE_TAG}
-    agentenvRuntimeJava: agentenv-runtime-java:${KUBECUBE_IMAGE_TAG}
-    agentenvRuntimeGo: agentenv-runtime-go:${KUBECUBE_IMAGE_TAG}
-    agentenvRuntimeUbuntu: agentenv-runtime-ubuntu:${KUBECUBE_IMAGE_TAG}
-    dependenceJob: warden-dependence:${KUBECUBE_IMAGE_TAG}
-    ingressController: ingress-nginx-controller:${KUBECUBE_IMAGE_TAG}
-    ingressControllerJob: ingress-nginx-kube-webhook-certgen:${KUBECUBE_IMAGE_TAG}
-    localPathStorageProvisioner: rancher-local-path-provisioner:${KUBECUBE_IMAGE_TAG}
-    metricsServer: ${metrics_server_image}
-    cfssl: cfssl:${KUBECUBE_IMAGE_TAG}
-    kubectl: bitnami-kubectl:${KUBECUBE_IMAGE_TAG}
+    cloudshell: cloudshell:${KUBECUBE_CLOUDSHELL_TAG:-${KUBECUBE_IMAGE_TAG}}
+    frontend: frontend:${KUBECUBE_FRONTEND_TAG:-${KUBECUBE_IMAGE_TAG}}
+    agentenv: agentenv:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    envd: agentenv-envd:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    agentenvBrowser: agentenv-browser:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    agentenvRuntimeNodePython: agentenv-runtime-node-python:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    agentenvRuntimeJava: agentenv-runtime-java:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    agentenvRuntimeGo: agentenv-runtime-go:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    agentenvRuntimeUbuntu: agentenv-runtime-ubuntu:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    dependenceJob: warden-dependence:${KUBECUBE_WARDEN_DEPENDENCE_TAG:-${KUBECUBE_IMAGE_TAG}}
+    ingressController: ingress-nginx-controller:${KUBECUBE_INGRESS_CONTROLLER_TAG:-${KUBECUBE_IMAGE_TAG}}
+    ingressControllerJob: ingress-nginx-kube-webhook-certgen:${KUBECUBE_INGRESS_CERTGEN_TAG:-${KUBECUBE_IMAGE_TAG}}
+    localPathStorageProvisioner: rancher-local-path-provisioner:${KUBECUBE_LOCAL_PATH_PROVISIONER_TAG:-${KUBECUBE_IMAGE_TAG}}
+    localPathStorageConfigmap: busybox:${KUBECUBE_LOCAL_PATH_CONFIGMAP_TAG:-${KUBECUBE_IMAGE_TAG}}
+    metricsServer: ${KUBECUBE_METRICS_SERVER_IMAGE:-${metrics_server_image}}
+    cfssl: cfssl:${KUBECUBE_CFSSL_TAG:-${KUBECUBE_IMAGE_TAG}}
+    kubectl: bitnami-kubectl:${KUBECUBE_BITNAMI_KUBECTL_TAG:-${KUBECUBE_IMAGE_TAG}}
 
   # the pre-install job mints the platform's TLS material with the bundled
   # cfssl image.

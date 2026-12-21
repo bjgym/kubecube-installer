@@ -65,6 +65,7 @@
   credential instead of minting a `warden-agent` token with the pivot admin
   kubeconfig, then writes the member's scoped kubeconfig back onto its `Cluster`
   object
+- use `docker-hub.gitee.work/gitee-test` by default and record per-image tags in `bundle.env` so pivot and member installs pull the archived images
 - `cleanup.sh` uninstalls what it says it uninstalls. Tested with `all` against a
   live kubeadm cluster it reported "kubernetes uninstall success" and exited 0
   while `kubeadm reset` had never run — it asks for a confirmation a script cannot

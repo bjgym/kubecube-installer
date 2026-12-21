@@ -21,10 +21,8 @@
 #   bundle.env            the image tag and the versions this bundle carries
 #   bundle.manifest       sha256 of every file above
 #
-# The image tag is the single source for both halves: the images are saved as
-# docker.io/<project>/<name>:<tag>, and the installer writes the same tag into
-# the chart values. A bundle whose two halves disagree installs nothing but
-# ImagePullBackOff.
+# bundle.env records the tags used for the images saved in this bundle.
+# The pivot and member installers render those same tags into the chart.
 
 set -euo pipefail
 
@@ -34,8 +32,12 @@ WORKSPACE=${WORKSPACE:-/root/kubecube-src}
 OUT=${OUT:-/opt/kubecube-offline}
 KUBECUBE_VERSION=${KUBECUBE_VERSION:-v1.9.2}
 BUILD_DATE=${BUILD_DATE:-$(date +%Y%m%d)}
-IMAGE_REGISTRY=${IMAGE_REGISTRY:-docker.io}
-IMAGE_PROJECT=${IMAGE_PROJECT:-kubecube}
+IMAGE_REGISTRY=${IMAGE_REGISTRY:-docker-hub.gitee.work}
+IMAGE_PROJECT=${IMAGE_PROJECT:-gitee-test}
+PUSH_IMAGES=${PUSH_IMAGES:-false}
+REGISTRY_USER=${REGISTRY_USER:-gitee}
+REGISTRY_PASSWORD=${REGISTRY_PASSWORD:-gitee}
+USE_CHART_TAGS=${USE_CHART_TAGS:-false}
 HELM_VERSION=${HELM_VERSION:-v3.14.4}
 # kubectl tracks the cluster version; keep the two in step with install.conf.
 KUBECTL_VERSION=${KUBECTL_VERSION:-v1.28.15}
@@ -43,6 +45,16 @@ LOCAL_PATH_VERSION=${LOCAL_PATH_VERSION:-v0.0.28}
 CFSSL_VERSION=${CFSSL_VERSION:-v1.6.5}
 # The chart's metrics-server sub chart default; keep the two in step.
 METRICS_SERVER_VERSION=${METRICS_SERVER_VERSION:-v0.7.2}
+AUDIT_IMAGE_TAG=${AUDIT_IMAGE_TAG:-v1.2.0}
+WEBCONSOLE_IMAGE_TAG=${WEBCONSOLE_IMAGE_TAG:-v1.3.0}
+WARDEN_INIT_IMAGE_TAG=${WARDEN_INIT_IMAGE_TAG:-v1.8.2}
+WARDEN_DEPENDENCE_IMAGE_TAG=${WARDEN_DEPENDENCE_IMAGE_TAG:-v1.2.0}
+CFSSL_IMAGE_TAG=${CFSSL_IMAGE_TAG:-v1.6.5}
+BITNAMI_KUBECTL_IMAGE_TAG=${BITNAMI_KUBECTL_IMAGE_TAG:-1.25.7}
+INGRESS_CONTROLLER_IMAGE_TAG=${INGRESS_CONTROLLER_IMAGE_TAG:-v1.2.0}
+INGRESS_CERTGEN_IMAGE_TAG=${INGRESS_CERTGEN_IMAGE_TAG:-v1.1.1}
+LOCAL_PATH_PROVISIONER_TAG=${LOCAL_PATH_PROVISIONER_TAG:-v0.0.19-m}
+LOCAL_PATH_CONFIGMAP_TAG=${LOCAL_PATH_CONFIGMAP_TAG:-latest-m}
 # The frontend image's two bases. Its Dockerfile pins them too; these are what the
 # builder pulls from a mirror this network can reach before building it.
 NODE_VERSION=${NODE_VERSION:-12.18.0}
@@ -93,11 +105,12 @@ else
   KUBEADM_IMAGE_REPOSITORY="k8s.gcr.io"
 fi
 
-ARCH=$(case "$(uname -m)" in
-  x86_64) echo amd64 ;;
-  aarch64 | arm64) echo arm64 ;;
-  *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
-esac)
+ARCH=$(uname -m)
+case "${ARCH}" in
+  x86_64) ARCH=amd64 ;;
+  aarch64 | arm64) ARCH=arm64 ;;
+  *) echo "unsupported architecture: ${ARCH}" >&2; exit 1 ;;
+esac
 
 IMAGE_TAG=${IMAGE_TAG:-${KUBECUBE_VERSION}-${BUILD_DATE}-${ARCH}}
 K0S_IMAGE="quay.io/k0sproject/k0s:v${K0S_VERSION}-k0s.0"
@@ -251,6 +264,51 @@ function pull_with_fallback() {
     warn "${source} did not work, trying the next source"
   done
   die "could not pull ${target} from any source: $*"
+}
+
+function login_registry() {
+  printf '%s\n' "${REGISTRY_PASSWORD}" | docker login "${IMAGE_REGISTRY}" -u "${REGISTRY_USER}" --password-stdin
+}
+
+function push_image_if_enabled() {
+  local image=$1
+  if [ "${PUSH_IMAGES}" = "true" ]; then
+    log "pushing ${image}"
+    docker push "${image}"
+  fi
+}
+
+function tag_for() {
+  if [ "${USE_CHART_TAGS}" != "true" ]; then
+    echo "${IMAGE_TAG}"
+    return 0
+  fi
+
+  case "$1" in
+    cloudshell) echo "${CLOUDSHELL_IMAGE_TAG:-v1.2.6}" ;;
+    frontend) echo "${FRONTEND_IMAGE_TAG:-v1.3.0-multi}" ;;
+    agentenv) echo "${AGENTENV_IMAGE_TAG:-v0.1.0}" ;;
+    audit) echo "${AUDIT_IMAGE_TAG}" ;;
+    webconsole) echo "${WEBCONSOLE_IMAGE_TAG}" ;;
+    warden-init) echo "${WARDEN_INIT_IMAGE_TAG}" ;;
+    warden-dependence) echo "${WARDEN_DEPENDENCE_IMAGE_TAG}" ;;
+    cfssl) echo "${CFSSL_IMAGE_TAG}" ;;
+    bitnami-kubectl) echo "${BITNAMI_KUBECTL_IMAGE_TAG}" ;;
+    rancher-local-path-provisioner) echo "${LOCAL_PATH_PROVISIONER_TAG}" ;;
+    ingress-nginx-controller) echo "${INGRESS_CONTROLLER_IMAGE_TAG}" ;;
+    ingress-nginx-kube-webhook-certgen) echo "${INGRESS_CERTGEN_IMAGE_TAG}" ;;
+    busybox) echo "${LOCAL_PATH_CONFIGMAP_TAG}" ;;
+    metrics-server) echo "${METRICS_SERVER_VERSION}" ;;
+    *) die "unknown chart image tag key: $1" ;;
+  esac
+}
+
+function stage_optional_image() {
+  local target=$1
+  shift
+  if ! (pull_with_fallback "${target}" "$@"); then
+    warn "could not stage optional image ${target}; continuing"
+  fi
 }
 
 # ------------------------------------------------------------------- k0s
@@ -416,13 +474,14 @@ function thin_image() {
   local name=$1
   local binary=$2
   local context=$3
+  local tag=${4:-${IMAGE_TAG}}
 
   cat > "${context}/Dockerfile.bundle" << EOF
 FROM alpine:3.18
 COPY ${binary} /
 ENTRYPOINT ["/${binary}"]
 EOF
-  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/${name}:${IMAGE_TAG}" -f "${context}/Dockerfile.bundle" "${context}" > /dev/null
+  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/${name}:${tag}" -f "${context}/Dockerfile.bundle" "${context}" > /dev/null
 }
 
 function build_platform_images() {
@@ -451,10 +510,10 @@ function build_platform_images() {
   thin_image mcp mcp "${WORKSPACE}/KubeCube"
 
   go_build "${WORKSPACE}/kubecube-audit" -o audit .
-  thin_image audit audit "${WORKSPACE}/kubecube-audit"
+  thin_image audit audit "${WORKSPACE}/kubecube-audit" "$(tag_for audit)"
 
   go_build "${WORKSPACE}/kubecube-webconsole" -o webconsole .
-  thin_image webconsole webconsole "${WORKSPACE}/kubecube-webconsole"
+  thin_image webconsole webconsole "${WORKSPACE}/kubecube-webconsole" "$(tag_for webconsole)"
 
   build_warden_init_image
   build_cfssl_image
@@ -464,10 +523,40 @@ function build_platform_images() {
   build_agentenv_images
 
   log "retagging the local path provisioner"
-  pull_with_fallback "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/rancher-local-path-provisioner:${IMAGE_TAG}" \
+  local local_path_image="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/rancher-local-path-provisioner:$(tag_for rancher-local-path-provisioner)"
+  pull_with_fallback "${local_path_image}" \
     "docker.1ms.run/rancher/local-path-provisioner:${LOCAL_PATH_VERSION}" \
     "hub.rat.dev/rancher/local-path-provisioner:${LOCAL_PATH_VERSION}" \
     "docker.m.daocloud.io/rancher/local-path-provisioner:${LOCAL_PATH_VERSION}"
+
+  local warden_dependence_image="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-dependence:$(tag_for warden-dependence)"
+  log "staging warden-dependence"
+  stage_optional_image "${warden_dependence_image}" \
+    "docker.1ms.run/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}" \
+    "docker.io/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}"
+
+  local ingress_controller_image="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/ingress-nginx-controller:$(tag_for ingress-nginx-controller)"
+  log "staging ingress-nginx-controller"
+  stage_optional_image "${ingress_controller_image}" \
+    "docker.1ms.run/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+    "docker.io/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+    "registry.k8s.io/ingress-nginx/controller:${INGRESS_CONTROLLER_IMAGE_TAG}"
+
+  local ingress_certgen_image="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/ingress-nginx-kube-webhook-certgen:$(tag_for ingress-nginx-kube-webhook-certgen)"
+  log "staging ingress-nginx-kube-webhook-certgen"
+  stage_optional_image "${ingress_certgen_image}" \
+    "docker.1ms.run/kubecube/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}" \
+    "docker.io/kubecube/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}" \
+    "registry.k8s.io/ingress-nginx/kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}"
+
+  local busybox_image="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/busybox:$(tag_for busybox)"
+  log "staging busybox"
+  pull_with_fallback "${busybox_image}" "${busybox_image}" \
+    "docker.1ms.run/kubecube/busybox:${LOCAL_PATH_CONFIGMAP_TAG}" \
+    "docker.io/kubecube/busybox:${LOCAL_PATH_CONFIGMAP_TAG}"
+
+  local smoke_image="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/busybox:1.36"
+  stage_optional_image "${smoke_image}" "docker.1ms.run/library/busybox:1.36" "docker.io/library/busybox:1.36"
 
   # The chart's metrics-server sub chart, from upstream rather than the Rancher
   # repackaging it used to name. rancher-metrics-server:v0.4.1-m publishes only
@@ -478,15 +567,71 @@ function build_platform_images() {
   #
   # The reference is the one the installer asks for (see metrics_server_image), so
   # the release pulls exactly what this bundle carries.
-  log "staging metrics-server ($(metrics_server_image))"
-  pull_with_fallback "$(metrics_server_image)" "$(metrics_server_image)"
+  local metrics_image
+  metrics_image=$(metrics_server_image)
+  log "staging metrics-server (${metrics_image})"
+  if [ "${USE_CHART_TAGS}" = "true" ] || [ "${ZONE:-}" != "cn" ]; then
+    pull_with_fallback "${metrics_image}" \
+      "docker.1ms.run/kubecube/metrics-server:${METRICS_SERVER_VERSION}" \
+      "docker.io/kubecube/metrics-server:${METRICS_SERVER_VERSION}" \
+      "registry.cn-hangzhou.aliyuncs.com/google_containers/metrics-server:${METRICS_SERVER_VERSION}" \
+      "registry.k8s.io/metrics-server/metrics-server:${METRICS_SERVER_VERSION}"
+  else
+    pull_with_fallback "${metrics_image}" "${metrics_image}"
+  fi
+
+  if [ "${PUSH_IMAGES}" = "true" ]; then
+    local push_images=(
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/kubecube:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/mcp:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/audit:$(tag_for audit)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/webconsole:$(tag_for webconsole)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-init:$(tag_for warden-init)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cfssl:$(tag_for cfssl)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/bitnami-kubectl:$(tag_for bitnami-kubectl)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cloudshell:$(tag_for cloudshell)"
+      "${local_path_image}"
+      "${metrics_image}"
+      "${warden_dependence_image}"
+      "${ingress_controller_image}"
+      "${ingress_certgen_image}"
+      "${busybox_image}"
+    )
+    if [ "${FRONTEND_ENABLE}" = "true" ]; then
+      push_images+=("${IMAGE_REGISTRY}/${IMAGE_PROJECT}/frontend:$(tag_for frontend)")
+    fi
+    if [ "${AGENTENV_ENABLE}" = "true" ]; then
+      push_images+=(
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-envd:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-browser:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:$(tag_for agentenv)"
+      )
+    fi
+
+    login_registry
+    local image
+    for image in "${push_images[@]}"; do
+      if docker image inspect "${image}" > /dev/null 2>&1; then
+        push_image_if_enabled "${image}"
+      else
+        warn "image ${image} is not present locally; not pushing it"
+      fi
+    done
+  fi
 }
 
 # metrics_server_image prints the reference both this bundle and the installer use:
 # the public mirror on a cn build, the project's own name elsewhere. A full reference
 # is what the chart's sub chart takes as written.
 function metrics_server_image() {
-  if [ "${ZONE:-}" = "cn" ]; then
+  if [ "${USE_CHART_TAGS}" = "true" ]; then
+    echo "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/metrics-server:$(tag_for metrics-server)"
+  elif [ "${ZONE:-}" = "cn" ]; then
     echo "registry.cn-hangzhou.aliyuncs.com/google_containers/metrics-server:${METRICS_SERVER_VERSION}"
   else
     echo "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/metrics-server:${IMAGE_TAG}"
@@ -504,7 +649,7 @@ function build_warden_init_image() {
   if [ ! -f "${ctx}/Dockerfile" ]; then
     die "the hotplugs build copy is missing at ${ctx}; build_charts should have made it"
   fi
-  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-init:${IMAGE_TAG}" "${ctx}" > /dev/null
+  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-init:$(tag_for warden-init)" "${ctx}" > /dev/null
 }
 
 # build_cfssl_image is the pre-install job's certificate image. The job runs
@@ -523,7 +668,7 @@ FROM alpine:3.18
 RUN apk add --no-cache bash openssl
 COPY cfssl cfssljson /usr/local/bin/
 EOF
-  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cfssl:${IMAGE_TAG}" -f "${ctx}/Dockerfile.bundle" "${ctx}" > /dev/null
+  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cfssl:$(tag_for cfssl)" -f "${ctx}/Dockerfile.bundle" "${ctx}" > /dev/null
   rm -rf "${ctx}"
 }
 
@@ -549,7 +694,7 @@ FROM alpine:3.18
 RUN apk add --no-cache bash
 COPY kubectl /usr/local/bin/kubectl
 EOF
-  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/bitnami-kubectl:${IMAGE_TAG}" -f "${ctx}/Dockerfile.bundle" "${ctx}" > /dev/null
+  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/bitnami-kubectl:$(tag_for bitnami-kubectl)" -f "${ctx}/Dockerfile.bundle" "${ctx}" > /dev/null
   rm -rf "${ctx}"
 }
 
@@ -578,7 +723,7 @@ function build_cloudshell_image() {
   docker build -q -t "${base_tag}" -f "${ctx}/base/Dockerfile" "${ctx}" > /dev/null \
     || die "could not build the cloudshell base image"
 
-  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cloudshell:${IMAGE_TAG}" \
+  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cloudshell:$(tag_for cloudshell)" \
     --build-arg "BASE_IMG=${base_tag}" \
     -f "${ctx}/${ARCH}/Dockerfile" "${ctx}" > /dev/null \
     || die "could not build the cloudshell image for ${ARCH}"
@@ -622,7 +767,7 @@ function build_frontend_image() {
   docker pull "docker.1ms.run/library/nginx:${NGINX_VERSION}" > /dev/null
   docker tag "docker.1ms.run/library/nginx:${NGINX_VERSION}" "nginx:${NGINX_VERSION}"
 
-  if docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/frontend:${IMAGE_TAG}" \
+  if docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/frontend:$(tag_for frontend)" \
     --build-arg "BUILDPLATFORM=linux/${ARCH}" \
     -f "${ctx}/Dockerfile" "${ctx}"; then
     FRONTEND_ENABLE="true"
@@ -630,6 +775,15 @@ function build_frontend_image() {
     warn "could not build the frontend image: FRONTEND_ENABLE stays false"
   fi
 }
+
+agentenv_upstream_images=(
+  docker.io/library/postgres:16-alpine
+  docker.io/alpine/git:2.45.2
+  docker.io/alpine/socat:latest
+  docker.io/coredns/coredns:v1.11.1
+  docker.io/library/alpine:3.20
+  gcr.io/kaniko-project/executor:v1.23.2-debug
+)
 
 function build_agentenv_images() {
   if [ "${AGENTENV_ENABLE}" != "true" ]; then
@@ -644,7 +798,7 @@ function build_agentenv_images() {
   fi
 
   log "building the agentenv control plane image (${ARCH})"
-  docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:${IMAGE_TAG}" \
+  docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:$(tag_for agentenv)" \
     --build-arg "BUILDPLATFORM=linux/${ARCH}" \
     -f "${ctx}/Dockerfile" "${ctx}"
 
@@ -653,28 +807,19 @@ function build_agentenv_images() {
     local df="${ctx}/images/${target}/Dockerfile"
     if [ -f "${df}" ]; then
       log "building agentenv-${target} image (${ARCH})"
-      docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-${target}:${IMAGE_TAG}" \
+      docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-${target}:$(tag_for agentenv)" \
         --build-arg "BUILDPLATFORM=linux/${ARCH}" \
         -f "${df}" "${ctx}"
     fi
   done
 
-  # Pull upstream helper and bundled-database images required by agentenv.
-  local upstream_images=(
-    "docker.io/library/postgres:16-alpine|docker.1ms.run/library/postgres:16-alpine|docker.io/library/postgres:16-alpine"
-    "docker.io/library/redis:7.2-alpine|docker.1ms.run/library/redis:7.2-alpine|docker.io/library/redis:7.2-alpine"
-    "docker.io/alpine/git:2.45.2|docker.1ms.run/alpine/git:2.45.2|docker.io/alpine/git:2.45.2"
-    "docker.io/alpine/socat:latest|docker.1ms.run/alpine/socat:latest|docker.io/alpine/socat:latest"
-    "docker.io/coredns/coredns:v1.11.1|docker.1ms.run/coredns/coredns:v1.11.1|docker.io/coredns/coredns:v1.11.1"
-  )
-  local entry target_img mirror_img orig_img
-  for entry in "${upstream_images[@]}"; do
-    IFS='|' read -r target_img mirror_img orig_img <<< "${entry}"
-    log "staging agentenv upstream image ${target_img}"
-    if ! (pull_with_fallback "${target_img}" "${mirror_img}" "${orig_img}"); then
-      warn "could not pull ${target_img}"
-    fi
+  # Flatten upstream repositories to match the chart's global.images names.
+  local source
+  for source in "${agentenv_upstream_images[@]}"; do
+    target="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/${source##*/}"
+    stage_optional_image "${target}" "${target}" "${source/docker.io/docker.1ms.run}" "${source}"
   done
+  stage_optional_image "docker.io/library/redis:7.2-alpine" "docker.1ms.run/library/redis:7.2-alpine" "docker.io/library/redis:7.2-alpine"
 
   # Build custom middleware kit images from their checked-in Dockerfiles when available.
   local kit_builds=(
@@ -803,14 +948,15 @@ function save_images() {
   local platform_images=(
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/kubecube:${IMAGE_TAG}"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden:${IMAGE_TAG}"
-    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-init:${IMAGE_TAG}"
-    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/audit:${IMAGE_TAG}"
-    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/webconsole:${IMAGE_TAG}"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-init:$(tag_for warden-init)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/audit:$(tag_for audit)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/webconsole:$(tag_for webconsole)"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/mcp:${IMAGE_TAG}"
-    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cfssl:${IMAGE_TAG}"
-    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/bitnami-kubectl:${IMAGE_TAG}"
-    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cloudshell:${IMAGE_TAG}"
-    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/rancher-local-path-provisioner:${IMAGE_TAG}"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cfssl:$(tag_for cfssl)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/bitnami-kubectl:$(tag_for bitnami-kubectl)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cloudshell:$(tag_for cloudshell)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/rancher-local-path-provisioner:$(tag_for rancher-local-path-provisioner)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/busybox:$(tag_for busybox)"
     "$(metrics_server_image)"
   )
 
@@ -818,8 +964,23 @@ function save_images() {
   # workspace without the source, and saving an image that is not there fails the
   # archive.
   if [ "${FRONTEND_ENABLE}" = "true" ]; then
-    platform_images+=("${IMAGE_REGISTRY}/${IMAGE_PROJECT}/frontend:${IMAGE_TAG}")
+    platform_images+=("${IMAGE_REGISTRY}/${IMAGE_PROJECT}/frontend:$(tag_for frontend)")
   fi
+
+  local optional_platform_images=(
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-dependence:$(tag_for warden-dependence)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/ingress-nginx-controller:$(tag_for ingress-nginx-controller)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/ingress-nginx-kube-webhook-certgen:$(tag_for ingress-nginx-kube-webhook-certgen)"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/busybox:1.36"
+  )
+  local optional_image
+  for optional_image in "${optional_platform_images[@]}"; do
+    if docker image inspect "${optional_image}" > /dev/null 2>&1; then
+      platform_images+=("${optional_image}")
+    else
+      warn "optional platform image ${optional_image} not present locally; skipping"
+    fi
+  done
 
   local k0s_images=()
   local image
@@ -838,23 +999,23 @@ function save_images() {
   save_archive "${OUT}/images/platform.tar" "${platform_images[@]}"
   if [ "${AGENTENV_ENABLE}" = "true" ]; then
     local agentenv_images=(
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:${IMAGE_TAG}"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-envd:${IMAGE_TAG}"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-browser:${IMAGE_TAG}"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:${IMAGE_TAG}"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:${IMAGE_TAG}"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:${IMAGE_TAG}"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:${IMAGE_TAG}"
-      "docker.io/library/postgres:16-alpine"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:$(tag_for agentenv)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-envd:$(tag_for agentenv)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-browser:$(tag_for agentenv)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:$(tag_for agentenv)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:$(tag_for agentenv)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:$(tag_for agentenv)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:$(tag_for agentenv)"
       "docker.io/library/redis:7.2-alpine"
-      "docker.io/alpine/git:2.45.2"
-      "docker.io/alpine/socat:latest"
-      "docker.io/coredns/coredns:v1.11.1"
       "mysql-custom:8-1"
       "postgres-custom:14"
       "redis-custom:7.2"
       "minio-custom:latest"
     )
+    local source
+    for source in "${agentenv_upstream_images[@]}"; do
+      agentenv_images+=("${IMAGE_REGISTRY}/${IMAGE_PROJECT}/${source##*/}")
+    done
     local existing_agentenv_images=()
     local img
     for img in "${agentenv_images[@]}"; do
@@ -904,6 +1065,20 @@ function write_bundle_files() {
 KUBECUBE_IMAGE_TAG=${IMAGE_TAG}
 KUBECUBE_IMAGE_REGISTRY=${IMAGE_REGISTRY}
 KUBECUBE_IMAGE_PROJECT=${IMAGE_PROJECT}
+KUBECUBE_WARDEN_INIT_TAG=$(tag_for warden-init)
+KUBECUBE_AUDIT_TAG=$(tag_for audit)
+KUBECUBE_WEBCONSOLE_TAG=$(tag_for webconsole)
+KUBECUBE_WARDEN_DEPENDENCE_TAG=$(tag_for warden-dependence)
+KUBECUBE_INGRESS_CONTROLLER_TAG=$(tag_for ingress-nginx-controller)
+KUBECUBE_INGRESS_CERTGEN_TAG=$(tag_for ingress-nginx-kube-webhook-certgen)
+KUBECUBE_LOCAL_PATH_PROVISIONER_TAG=$(tag_for rancher-local-path-provisioner)
+KUBECUBE_LOCAL_PATH_CONFIGMAP_TAG=$(tag_for busybox)
+KUBECUBE_CFSSL_TAG=$(tag_for cfssl)
+KUBECUBE_BITNAMI_KUBECTL_TAG=$(tag_for bitnami-kubectl)
+KUBECUBE_METRICS_SERVER_IMAGE=$(metrics_server_image)
+KUBECUBE_CLOUDSHELL_TAG=$(tag_for cloudshell)
+KUBECUBE_FRONTEND_TAG=$(tag_for frontend)
+KUBECUBE_AGENTENV_TAG=$(tag_for agentenv)
 KUBECUBE_VERSION=${KUBECUBE_VERSION}
 K0S_VERSION=${K0S_VERSION}
 CILIUM_VERSION=${CILIUM_VERSION}
@@ -974,28 +1149,9 @@ CLOUDSHELL_ENABLE="true"
 FRONTEND_ENABLE="${FRONTEND_ENABLE}"
 AGENTENV_ENABLE="${AGENTENV_ENABLE}"
 
-# The bundle carries no arm64 ingress-controller image, so the chart must not
-# install its subchart: it would sit in ImagePullBackOff and take the whole
-# helm release down with it. Ingress is a separate concern an operator turns
-# back on where they can get the image.
-#
-# The search, recorded so it is not repeated. The project's own images are amd64
-# only: kubecube/ingress-nginx-controller:v1.2.0 and
-# kubecube/ingress-nginx-kube-webhook-certgen:v1.1.1 both report
-# "architecture": "amd64". The arm64 builds live on registry.k8s.io, whose
-# backing host is unreachable from this network — a pull resolves to
-# *.pkg.dev and times out, even though /v2/ on registry.k8s.io answers. And none
-# of the mirrors this host can reach carries the image; every reference below was
-# tried and answers "does not exist":
-#
-#   registry.cn-hangzhou.aliyuncs.com/google_containers/ingress-nginx-controller
-#   registry.cn-hangzhou.aliyuncs.com/google_containers/ingress-nginx-kube-webhook-certgen
-#   docker.1ms.run/kubernetes-ingress-controller/ingress-nginx-controller
-#   hub.rat.dev/kubernetes-ingress-controller/ingress-nginx-controller
-#   quay.io/kubernetes-ingress-controller/ingress-nginx-controller
-#
-# What unblocks it: publish those two images as multi-arch in the project's own
-# registry, or run the controller on an amd64 node.
+# Ingress stays disabled by default for compatibility with existing bundles.
+# The controller and certgen are staged when their upstream images are reachable,
+# so an operator can enable the subchart once both images are present.
 INGRESS_CONTROLLER_ENABLE="false"
 EOF
   cp -a "${OUT}/manifests/install.conf" "${OUT}/install.conf"

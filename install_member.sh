@@ -41,8 +41,8 @@ if [ -z "${KUBECUBE_IMAGE_TAG}" ]; then
   exit 1
 fi
 
-if [ -z "${KUBECUBE_IMAGE_REGISTRY}" ]; then KUBECUBE_IMAGE_REGISTRY="docker.io"; fi
-if [ -z "${KUBECUBE_IMAGE_PROJECT}" ]; then KUBECUBE_IMAGE_PROJECT="kubecube"; fi
+if [ -z "${KUBECUBE_IMAGE_REGISTRY}" ]; then KUBECUBE_IMAGE_REGISTRY="docker-hub.gitee.work"; fi
+if [ -z "${KUBECUBE_IMAGE_PROJECT}" ]; then KUBECUBE_IMAGE_PROJECT="gitee-test"; fi
 
 PIVOT_CUBE_HOST=${PIVOT_CUBE_HOST:-}
 PIVOT_KUBECONFIG=${PIVOT_KUBECONFIG:-/root/.kube/config}
@@ -176,17 +176,17 @@ global:
   images:
     kubecube: kubecube:${KUBECUBE_IMAGE_TAG}
     warden: warden:${KUBECUBE_IMAGE_TAG}
-    wardenInit: warden-init:${KUBECUBE_IMAGE_TAG}
-    audit: audit:${KUBECUBE_IMAGE_TAG}
-    webconsole: webconsole:${KUBECUBE_IMAGE_TAG}
-    cloudshell: cloudshell:${KUBECUBE_IMAGE_TAG}
-    frontend: frontend:${KUBECUBE_IMAGE_TAG}
-    dependenceJob: warden-dependence:${KUBECUBE_IMAGE_TAG}
-    ingressController: ingress-nginx-controller:${KUBECUBE_IMAGE_TAG}
-    ingressControllerJob: ingress-nginx-kube-webhook-certgen:${KUBECUBE_IMAGE_TAG}
-    localPathStorageProvisioner: rancher-local-path-provisioner:${KUBECUBE_IMAGE_TAG}
-    cfssl: cfssl:${KUBECUBE_IMAGE_TAG}
-    kubectl: bitnami-kubectl:${KUBECUBE_IMAGE_TAG}
+    wardenInit: warden-init:${KUBECUBE_WARDEN_INIT_TAG:-${KUBECUBE_IMAGE_TAG}}
+    audit: audit:${KUBECUBE_AUDIT_TAG:-${KUBECUBE_IMAGE_TAG}}
+    webconsole: webconsole:${KUBECUBE_WEBCONSOLE_TAG:-${KUBECUBE_IMAGE_TAG}}
+    cloudshell: cloudshell:${KUBECUBE_CLOUDSHELL_TAG:-${KUBECUBE_IMAGE_TAG}}
+    frontend: frontend:${KUBECUBE_FRONTEND_TAG:-${KUBECUBE_IMAGE_TAG}}
+    dependenceJob: warden-dependence:${KUBECUBE_WARDEN_DEPENDENCE_TAG:-${KUBECUBE_IMAGE_TAG}}
+    ingressController: ingress-nginx-controller:${KUBECUBE_INGRESS_CONTROLLER_TAG:-${KUBECUBE_IMAGE_TAG}}
+    ingressControllerJob: ingress-nginx-kube-webhook-certgen:${KUBECUBE_INGRESS_CERTGEN_TAG:-${KUBECUBE_IMAGE_TAG}}
+    localPathStorageProvisioner: rancher-local-path-provisioner:${KUBECUBE_LOCAL_PATH_PROVISIONER_TAG:-${KUBECUBE_IMAGE_TAG}}
+    cfssl: cfssl:${KUBECUBE_CFSSL_TAG:-${KUBECUBE_IMAGE_TAG}}
+    kubectl: bitnami-kubectl:${KUBECUBE_BITNAMI_KUBECTL_TAG:-${KUBECUBE_IMAGE_TAG}}
 
   certs:
     mode: auto

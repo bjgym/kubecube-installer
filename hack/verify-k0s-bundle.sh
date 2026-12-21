@@ -199,15 +199,12 @@ for t in "${OUT}"/images/*.tar; do
 done
 [ "${images}" -gt 0 ] || bad "no image archives under ${OUT}/images"
 
-# The tag in bundle.env and the tags inside the archives have to be the same
-# string: the installer writes the first into the chart values and the cluster
-# pulls the second.
+# The control plane always uses the bundle tag. Other images can use chart tags.
 echo "== tag agreement =="
 if [ -f "${OUT}/images/platform.tar" ]; then
-  in_archive=$(tar -xOf "${OUT}/images/platform.tar" manifest.json 2> /dev/null | grep -oE 'kubecube/[a-z-]+:[^"]+' | sort -u | head -3 || true)
-  while read -r i; do [ -n "${i}" ] && echo "  ${i}"; done <<< "${in_archive}"
-  if [ -n "${tag}" ] && [ -n "${in_archive}" ] && echo "${in_archive}" | grep -q "${tag}"; then
-    ok "archives carry the tag bundle.env records"
+  project=$(awk -F= '/^KUBECUBE_IMAGE_PROJECT=/ {print $2}' "${OUT}/bundle.env" 2> /dev/null | tail -1 || true)
+  if [ -n "${tag}" ] && tar -xOf "${OUT}/images/platform.tar" manifest.json | grep -F "${project:-kubecube}/kubecube:${tag}\"" > /dev/null; then
+    ok "platform archive carries the control plane tag from bundle.env"
   else
     bad "archives do not carry ${tag}"
   fi
