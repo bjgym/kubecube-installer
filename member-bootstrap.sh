@@ -44,6 +44,12 @@ TOKEN=""
 # given: the console's own address is the one the operator proved reachable, and
 # its API is the pivot's NodePort on the same host.
 CONSOLE_ORIGIN=""
+# The image registry a member pulls the platform images from, and the tag those
+# images carry. The console fills these from the pivot's configuration; empty
+# leaves the installer's own defaults.
+IMAGE_REGISTRY=""
+IMAGE_PROJECT=""
+IMAGE_TAG=""
 MANIFEST_BASE="/etc/kubecube"
 WORK_DIR="/tmp/kubecube-bootstrap"
 
@@ -61,6 +67,11 @@ member-bootstrap.sh -- join this cluster to a KubeCube pivot in one command
   --console <url>         the console address downloads come from; default: the
                           pivot's host on the console's HTTPS NodePort, or the
                           value in the command's own URL when piped
+  --image-registry <host[:port]>
+                          registry the member pulls the platform images from
+  --image-project <project>
+                          project/repository prefix inside that registry
+  --image-tag <tag>       image tag the registry carries
   -h, --help              this text
 
 Exit codes: 0 the member side is installed, 1 a check failed, 2 bad arguments.
@@ -74,6 +85,9 @@ while [ $# -gt 0 ]; do
     --cluster) CLUSTER_NAME="${2:-}"; shift 2 ;;
     --token) TOKEN="${2:-}"; shift 2 ;;
     --console) CONSOLE_ORIGIN="${2:-}"; shift 2 ;;
+    --image-registry) IMAGE_REGISTRY="${2:-}"; shift 2 ;;
+    --image-project) IMAGE_PROJECT="${2:-}"; shift 2 ;;
+    --image-tag) IMAGE_TAG="${2:-}"; shift 2 ;;
     -h | --help) usage; exit 0 ;;
     *)
       echo "member-bootstrap: unknown argument '$1'" >&2
@@ -89,6 +103,19 @@ for pair in "pivot:${PIVOT}" "api-server:${API_SERVER}" "cluster:${CLUSTER_NAME}
   if [ -z "${value}" ]; then
     echo "member-bootstrap: --${key} is required" >&2
     exit 2
+  fi
+done
+
+for pair in "image-registry:${IMAGE_REGISTRY}" "image-project:${IMAGE_PROJECT}" "image-tag:${IMAGE_TAG}"; do
+  key="${pair%%:*}"
+  value="${pair#*:}"
+  if [ -n "${value}" ]; then
+    case "${value}" in
+      *[!A-Za-z0-9._:/-]*)
+        echo "member-bootstrap: --${key} has characters an image reference cannot carry: ${value}" >&2
+        exit 2
+        ;;
+    esac
   fi
 done
 
@@ -155,6 +182,73 @@ fetch() {
   if [ ! -s "${dest}" ]; then
     fail "${name} arrived empty"
   fi
+}
+
+# configure_image_registry makes a plain-HTTP image registry usable by this
+# host's containerd.
+#
+# The platform's built-in registry is a NodePort over HTTP. containerd refuses a
+# registry named without a scheme unless certs.d carries a hosts.toml for it, so
+# an install that pulls from that registry fails with "server gave HTTP response
+# to HTTPS client" after the token has been spent. The registry is probed first:
+# one that answers over HTTPS is left alone.
+#
+# A config_path written as a colon-separated list (`/etc/containerd/certs.d:
+# /etc/docker/certs.d`) was observed on containerd 2.2 not being scanned for
+# hosts.toml at all, so the list is normalized to /etc/containerd/certs.d and
+# containerd is restarted only when that rewrite was needed.
+configure_image_registry() {
+  local registry="${IMAGE_REGISTRY}"
+  [ -n "${registry}" ] || return 0
+  case "${registry}" in
+    docker.io | index.docker.io | registry-1.docker.io) return 0 ;;
+  esac
+  if curl -fsS --max-time 5 "https://${registry}/v2/" > /dev/null 2>&1; then
+    return 0
+  fi
+  if ! curl -fsS --max-time 5 "http://${registry}/v2/" > /dev/null 2>&1; then
+    warn "cannot reach a registry at ${registry} over HTTPS or HTTP; the installer will report what it cannot pull"
+    return 0
+  fi
+  local cfg=/etc/containerd/config.toml
+  if [ ! -f "${cfg}" ]; then
+    warn "${registry} answers over HTTP, but this host has no ${cfg} to read certs.d; if image pulls fail, configure containerd for it and retry"
+    return 0
+  fi
+  local configured
+  configured=$(grep -E '^[[:space:]]*config_path[[:space:]]*=' "${cfg}" | head -1 | sed -E "s/^[^=]*=[[:space:]]*['\"]([^'\"]*)['\"].*$/\1/")
+  if [ -z "${configured}" ]; then
+    warn "${cfg} has no config_path; a plain-HTTP registry ${registry} cannot be configured automatically"
+    return 0
+  fi
+  local certs_dir="${configured}" need_restart=false
+  case "${configured}" in
+    *:*)
+      certs_dir=/etc/containerd/certs.d
+      sed -i -E "s|^([[:space:]]*config_path[[:space:]]*=[[:space:]]*).*\$|\1\"/etc/containerd/certs.d\"|" "${cfg}"
+      need_restart=true
+      warn "containerd's config_path was a list (${configured}); normalized it to /etc/containerd/certs.d so the registry configuration is read"
+      ;;
+  esac
+  mkdir -p "${certs_dir}/${registry}"
+  cat > "${certs_dir}/${registry}/hosts.toml" << HOSTS
+server = "http://${registry}"
+
+[host."http://${registry}"]
+  capabilities = ["pull", "resolve"]
+HOSTS
+  if [ "${need_restart}" = "true" ]; then
+    if command -v systemctl > /dev/null 2>&1; then
+      if systemctl restart containerd; then
+        info "restarted containerd to apply the plain-HTTP registry configuration"
+      else
+        warn "could not restart containerd; restart it so pulls from ${registry} use HTTP"
+      fi
+    else
+      warn "restart containerd so pulls from ${registry} use HTTP"
+    fi
+  fi
+  info "configured containerd to pull from ${registry} over HTTP"
 }
 
 # pivot_host strips the port from --pivot, for the firewall check.
@@ -304,18 +398,19 @@ if command -v kubectl > /dev/null 2>&1; then
        certificate is the one this credential carries."
   fi
 
+  info "checking the pivot serves the KubeCube Cluster API"
+  if ! KUBECONFIG="${PIVOT_KUBECONFIG}" kubectl get --request-timeout=15s --raw /apis/cluster.kubecube.io/v1 > /dev/null 2>&1; then
+    fail "the pivot at ${API_SERVER} does not serve the KubeCube Cluster API; that kubeconfig does not point at a pivot"
+  fi
+
   info "checking the credential may register a cluster"
-  if ! KUBECONFIG="${PIVOT_KUBECONFIG}" kubectl create --request-timeout=15s --dry-run=server -o name \
-    -f - > /dev/null 2>&1 << MANIFEST
-apiVersion: cluster.kubecube.io/v1
-kind: Cluster
-metadata:
-  name: ${CLUSTER_NAME}
-MANIFEST
-  then
+  # A permission question, not a sample create: the sample used this cluster's
+  # own name, so re-running a command for an already-registered cluster failed
+  # with AlreadyExists on a credential that was allowed to create it.
+  if [ "$(KUBECONFIG="${PIVOT_KUBECONFIG}" kubectl auth can-i create clusters.cluster.kubecube.io 2> /dev/null)" != "yes" ]; then
     fail "the pivot accepted the credential but refused to let it create the Cluster object.
-       The account is granted exactly one write, \`create clusters\`, so this means the
-       pivot's chart is older than this binary or its role was edited.
+       The account is granted create clusters on the pivot, so this means the pivot's
+       chart is older than this binary or its role was edited.
        Run \`kubectl auth can-i create clusters.cluster.kubecube.io\` with this credential to confirm."
   fi
 fi
@@ -346,7 +441,19 @@ PIVOT_API_SERVER="${API_SERVER}"
 MEMBER_CLUSTER_NAME="${CLUSTER_NAME}"
 PIVOT_KUBECONFIG="${PIVOT_KUBECONFIG}"
 MEMBER_KUBECONFIG="${MEMBER_KUBECONFIG}"
+PIVOT_KUBECONFIG_SCOPED="true"
 CONF
+if [ -n "${IMAGE_REGISTRY}" ]; then
+  echo "KUBECUBE_IMAGE_REGISTRY=\"${IMAGE_REGISTRY}\"" >> "${MANIFEST_BASE}/manifests/install.conf"
+fi
+if [ -n "${IMAGE_PROJECT}" ]; then
+  echo "KUBECUBE_IMAGE_PROJECT=\"${IMAGE_PROJECT}\"" >> "${MANIFEST_BASE}/manifests/install.conf"
+fi
+if [ -n "${IMAGE_TAG}" ]; then
+  echo "KUBECUBE_IMAGE_TAG=\"${IMAGE_TAG}\"" >> "${MANIFEST_BASE}/manifests/install.conf"
+fi
+
+configure_image_registry
 
 info "running the installer"
 /bin/bash "${MANIFEST_BASE}/manifests/install_member.sh"

@@ -48,6 +48,10 @@ PIVOT_CUBE_HOST=${PIVOT_CUBE_HOST:-}
 PIVOT_KUBECONFIG=${PIVOT_KUBECONFIG:-/root/.kube/config}
 MEMBER_KUBECONFIG=${MEMBER_KUBECONFIG:-/etc/kubernetes/admin.conf}
 MEMBER_CLUSTER_NAME=${MEMBER_CLUSTER_NAME:-$(hostname)}
+# True when PIVOT_KUBECONFIG was issued by the console's one-command onboarding
+# and already is the member's long-lived warden credential, rather than an
+# operator's pivot admin kubeconfig the installer used to mint one from.
+PIVOT_KUBECONFIG_SCOPED=${PIVOT_KUBECONFIG_SCOPED:-false}
 
 if [ -z "${PIVOT_CUBE_HOST}" ]; then
   clog error "PIVOT_CUBE_HOST must be set to the pivot's API NodePort, for example 10.211.55.5:30443"
@@ -75,8 +79,18 @@ fi
 # registers the member into itself: the CRD is already here, the Cluster object
 # is created here, the pivot never hears about it — and the helm release still
 # goes green, so nothing points at the mistake.
-if ! KUBECONFIG="${PIVOT_KUBECONFIG}" kubectl -n "${INSTALL_NAMESPACE:-kubecube-system}" get deploy kubecube > /dev/null 2>&1; then
-  clog error "no kubecube deployment in ${INSTALL_NAMESPACE:-kubecube-system} through ${PIVOT_KUBECONFIG}: that kubeconfig does not point at a pivot"
+#
+# The check asks what this credential can answer. It used to read the pivot's
+# `deploy kubecube`, which the one-command onboarding credential is deliberately
+# not allowed to do: that credential carries create clusters plus discovery (and
+# the warden role's reads), so the old check refused a credential that worked.
+# Discover the Cluster API and ask whether this identity may create one.
+if ! KUBECONFIG="${PIVOT_KUBECONFIG}" kubectl get --request-timeout=15s --raw /apis/cluster.kubecube.io/v1 > /dev/null 2>&1; then
+  clog error "${PIVOT_KUBECONFIG} does not reach a pivot serving the KubeCube Cluster API"
+  exit 1
+fi
+if [ "$(KUBECONFIG="${PIVOT_KUBECONFIG}" kubectl auth can-i create clusters.cluster.kubecube.io 2> /dev/null)" != "yes" ]; then
+  clog error "${PIVOT_KUBECONFIG} cannot create Cluster objects; it cannot register this cluster with the pivot"
   exit 1
 fi
 
@@ -232,6 +246,14 @@ warden:
         inMemberCluster: "true"
         isClusterWritable: "true"
 
+# The chart ships a full image reference for CloudShell (a GHCR image), which
+# would bypass global.hub/global.images above and ignore the built-in registry
+# the member is told to pull from. Clearing it makes the component use
+# global.hub plus global.images.cloudshell, the same registry as everything
+# else this install renders.
+cloudshell:
+  image: ""
+
 # The other half of that pair, on the component that mints the tokens.
 kubecube:
   env:
@@ -293,7 +315,17 @@ pivot_agent_kubeconfig=/etc/kubecube/pivot-agent.kubeconfig
 
 clog info "mint the scoped credentials"
 agent_kubeconfig "${MEMBER_KUBECONFIG}" kubecube-member-agent "${NS}" "${member_agent_kubeconfig}" || exit 1
-agent_kubeconfig "${PIVOT_KUBECONFIG}" warden-agent "${NS}" "${pivot_agent_kubeconfig}" || exit 1
+if [ "${PIVOT_KUBECONFIG_SCOPED}" = "true" ]; then
+  # The one-command onboarding credential already is this member's warden
+  # credential on the pivot (warden-role reads, create clusters, and read/patch
+  # of this Cluster object only). There is nothing to mint on the pivot here,
+  # and the credential is long-lived, so keep it as the pivot credential.
+  clog info "using the console-issued scoped credential as the pivot credential"
+  cp "${PIVOT_KUBECONFIG}" "${pivot_agent_kubeconfig}"
+  chmod 0600 "${pivot_agent_kubeconfig}"
+else
+  agent_kubeconfig "${PIVOT_KUBECONFIG}" warden-agent "${NS}" "${pivot_agent_kubeconfig}" || exit 1
+fi
 
 render_values "${member_agent_kubeconfig}" "${pivot_agent_kubeconfig}"
 clog info "re-deploy the member side with the scoped credentials"

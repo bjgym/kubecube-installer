@@ -44,6 +44,27 @@
   scoped-credential acceptance, and the egress blocker they use
 
 ## BugFix
+- `member-bootstrap.sh` and `install_member.sh` complete the console's
+  one-command registration without a hand-edited `install.conf`. The bootstrap
+  takes `--console` plus `--image-registry`, `--image-project` and `--image-tag`
+  from the command, writes the image settings into `install.conf`, and the
+  member values clear `cloudshell.image` so CloudShell pulls from the same
+  registry as the other components
+- the bootstrap configures containerd for a plain-HTTP registry: it writes
+  `certs.d/<host>/hosts.toml`, and when `config_path` is a colon-separated list
+  (as on containerd 2.2, which read it as one literal directory and ignored the
+  file) it normalizes the path to `/etc/containerd/certs.d` and restarts
+  containerd. Without this, the member's image pulls failed with "server gave
+  HTTP response to HTTPS client" after the token was spent
+- the bootstrap validates the pivot credential with `/version`, discovery of the
+  `Cluster` API and `kubectl auth can-i create clusters`, instead of reading the
+  pivot's `deploy kubecube` (which the scoped onboarding credential cannot read),
+  and checks permission rather than dry-run creating the member's own name, so a
+  command can be re-run for an existing member. When the credential was issued
+  for one cluster, the installer uses it directly as the warden's pivot
+  credential instead of minting a `warden-agent` token with the pivot admin
+  kubeconfig, then writes the member's scoped kubeconfig back onto its `Cluster`
+  object
 - `cleanup.sh` uninstalls what it says it uninstalls. Tested with `all` against a
   live kubeadm cluster it reported "kubernetes uninstall success" and exited 0
   while `kubeadm reset` had never run — it asks for a confirmation a script cannot
