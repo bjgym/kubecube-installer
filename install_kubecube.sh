@@ -94,6 +94,50 @@ function validate_namespace_pool() {
   return 0
 }
 
+# detect_control_plane_cidrs resolves the addresses the kube-apiserver's Pod Proxy
+# connects from, as the /32 list the chart passes to
+# AGENTENV_POOL_PROXY_SOURCE_CIDRS.
+#
+# It matters because that address range is the only thing that admits a pooled
+# environment's envd (18080) and noVNC (6080): the apiserver runs with hostNetwork,
+# so it cannot be named by a namespaceSelector or a podSelector. Without it the chart
+# leaves those ports closed, which is safe but means seed fails, so the one-click
+# install resolves it from the cluster it just built instead of asking an operator to
+# copy node IPs into a config file.
+#
+# The value is never hardcoded: it is read from the control-plane nodes of this
+# cluster. AGENTENV_POOL_PROXY_SOURCE_CIDRS in install.conf overrides it for an
+# apiserver reached through another address.
+function detect_control_plane_cidrs() {
+  local configured="${AGENTENV_POOL_PROXY_SOURCE_CIDRS:-}"
+  if [ -n "${configured}" ]; then
+    printf '%s' "${configured}"
+    return 0
+  fi
+  local ip
+  for ip in $(kubectl get nodes --no-headers \
+      -o custom-columns='ROLE:.metadata.labels.node-role\.kubernetes\.io/control-plane,IP:.status.addresses[?(@.type=="InternalIP")].address' \
+      2>/dev/null | awk '$1 != "<none>" {print $2}'); do
+    [ -n "${ip}" ] || continue
+    printf '%s/32' "${ip}"
+    printf ','
+  done | sed 's/,*$//'
+}
+
+# render_proxy_source_cidrs turns that CSV into the YAML sequence read by
+# agentenv.pool.proxySourceCIDRs. An empty value renders an empty list, which the
+# chart treats as "auto-detect, and if that fails keep the port closed".
+function render_proxy_source_cidrs() {
+  local raw=$1
+  local item
+  local IFS=','
+  for item in ${raw}; do
+    item="$(printf '%s' "${item}" | tr -d '[:space:]')"
+    [ -n "${item}" ] || continue
+    printf '        - "%s"\n' "${item}"
+  done
+}
+
 # render_namespace_pool turns the comma-separated AGENTENV_LOCAL_NAMESPACE_POOL
 # into the YAML sequence read by agentenv.local.namespacePool. It keeps the
 # configured order; validation happened in validate_namespace_pool.
@@ -114,8 +158,10 @@ function render_values() {
   # release fails with "exists and cannot be imported into the current release".
   # The cluster has metrics either way; this only decides who provides them.
   local metric_server="${METRIC_SERVER_ENABLE}"
-  local namespace_pool
+  local namespace_pool proxy_cidrs proxy_list
   namespace_pool="$(render_namespace_pool)"
+  proxy_cidrs="$(detect_control_plane_cidrs)"
+  proxy_list="$(render_proxy_source_cidrs "${proxy_cidrs}")"
   if [ "${KUBERNETES_DISTRO}" = "k0s" ]; then
     metric_server="false"
   fi
@@ -254,6 +300,15 @@ agentenv:
     enabled: true
     namespacePool:
 ${namespace_pool}
+    pool:
+      # Control-plane addresses the apiserver Pod Proxy connects from, passed to the
+      # backend as AGENTENV_POOL_PROXY_SOURCE_CIDRS. A pooled environment's envd and
+      # noVNC are reachable from these addresses only; the apiserver runs with
+      # hostNetwork, so it can only be named as an address range. Resolved from this
+      # cluster's control-plane nodes, or from AGENTENV_POOL_PROXY_SOURCE_CIDRS when
+      # set. An empty list keeps the port closed rather than open to every source.
+      proxySourceCIDRs:
+${proxy_list}
     workspace:
       tenant: "${AGENTENV_LOCAL_TENANT:-}"
       project: "${AGENTENV_LOCAL_PROJECT:-}"

@@ -82,6 +82,8 @@ absent_idx=0
   printf '%s\n' 'clog() { printf "[%s] %s\\n" "$1" "$2"; }'
   sed -n '/^# validate_namespace_pool refuses/,/^}/p' "${INSTALLER}/install_kubecube.sh"
   sed -n '/^function render_namespace_pool/,/^}/p' "${INSTALLER}/install_kubecube.sh"
+  sed -n '/^function detect_control_plane_cidrs/,/^}/p' "${INSTALLER}/install_kubecube.sh"
+  sed -n '/^function render_proxy_source_cidrs/,/^}/p' "${INSTALLER}/install_kubecube.sh"
   sed -n '/^# check_chart_provisions_agentenv_pool/,/^}/p' "${INSTALLER}/utils.sh"
 } > "${workdir}/fns.sh"
 
@@ -170,6 +172,50 @@ check_render() { # label csv
 check_render 'the default pool' 'agentenv-isolated-0,agentenv-isolated-1'
 check_render 'a custom pool' 'pool-a,pool-b'
 check_render 'a single-name pool' 'pool-only'
+
+# The control-plane Pod Proxy source. A pooled environment's envd is reachable
+# through the apiserver only from these addresses, so the installer must resolve
+# them from the cluster or take the operator's list, and must never invent one.
+detect_case() { # label expected_csv [env override]
+  local label=$1 expected=$2 override=${3-}
+  local got
+  got="$( ( source "${workdir}/fns.sh"; AGENTENV_POOL_PROXY_SOURCE_CIDRS="${override}" detect_control_plane_cidrs ) )"
+  if [ "${got}" != "${expected}" ]; then
+    fail "${label}: detected '${got}', want '${expected}'"
+  else
+    pass "${label}"
+  fi
+}
+# kubectl is stubbed: one control-plane node and one worker. The worker's address
+# must never appear, or the pool would admit a source that is not the apiserver.
+mkdir -p "${workdir}/stub"
+cat > "${workdir}/stub/kubectl" <<'STUB'
+#!/usr/bin/env bash
+printf 'true 10.9.9.9\n<none> 10.9.9.10\n'
+STUB
+chmod +x "${workdir}/stub/kubectl"
+PATH="${workdir}/stub:${PATH}" detect_case \
+  'the installer detects the control-plane address only' '10.9.9.9/32'
+PATH="${workdir}/stub:${PATH}" detect_case \
+  'an explicit list overrides detection' '10.1.1.1/32,10.1.1.2/32' '10.1.1.1/32,10.1.1.2/32'
+
+render_cidrs() { # csv
+  ( source "${workdir}/fns.sh"; render_proxy_source_cidrs "$1" )
+}
+got="$(render_cidrs '10.9.9.9/32,10.9.9.10/32')"
+want='        - "10.9.9.9/32"
+        - "10.9.9.10/32"'
+if [ "${got}" != "${want}" ]; then
+  fail "the control-plane list rendered as '${got}', want a two-entry YAML sequence"
+else
+  pass "the control-plane list renders as a YAML sequence"
+fi
+# An unresolved list must render no entry, so the chart keeps the port closed.
+if [ -n "$(render_cidrs '')" ]; then
+  fail 'an empty control-plane list rendered entries; the chart must keep envd closed'
+else
+  pass 'an empty control-plane list renders nothing, keeping envd closed'
+fi
 
 # 4. Outside local mode no pool is provisioned, and the check must report that
 #    instead of passing vacuously on a release that has no namespaces to inspect.

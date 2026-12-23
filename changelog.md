@@ -18,6 +18,20 @@
   installs with is visible before the target is touched. `hack/verify-agentenv-pool.sh`
   proves the format translation, the refusals, the rendered pool and the
   absence of a pool outside local mode, offline
+- resolve the apiserver Pod Proxy source for the pool: a pooled environment's
+  per-environment policy admits envd (18080) and noVNC (6080) only from the
+  control-plane addresses the kube-apiserver's `hostNetwork` Pod Proxy connects
+  from, because no namespace or pod selector can name it. The installer reads
+  every control-plane node's `InternalIP` as `/32` from the cluster it just
+  built and renders `agentenv.local.pool.proxySourceCIDRs`, which reaches the
+  backend as `AGENTENV_POOL_PROXY_SOURCE_CIDRS`;
+  `AGENTENV_POOL_PROXY_SOURCE_CIDRS` in `install.conf` overrides it for an
+  apiserver reached through another address, and both travel with the offline
+  bundle and are compared in repack mode. An unresolved list renders nothing, so
+  the chart keeps envd closed instead of opening it to every source: a failed
+  seed is visible, a port-only rule is a silent hole. Nothing is hardcoded, the
+  worker nodes are never included, and a deployment without the pool renders no
+  variable.
 - wire the AgentEnv local identity defaults into the pivot values: render the
   full AgentEnv image set (`agentenvPostgres`, `agentenvCoreDNS`,
   `agentenvGit`, `agentenvSocat`, `pipelineScript`, `pipelineBuilder`,
