@@ -204,7 +204,7 @@ function preflight() {
     log "minimal build: go, helm and the component sources are not required"
   else
     tools="${tools} docker go helm"
-    dirs="KubeCube kubecube-audit kubecube-webconsole kubecube-chart hotplugs"
+    dirs="KubeCube kubecube-audit kubecube-webconsole kubecube-chart hotplugs kubecube-netmgmt"
   fi
 
   local missing=()
@@ -351,6 +351,7 @@ function tag_for() {
     cloudshell) echo "${CLOUDSHELL_IMAGE_TAG:-v1.2.6}" ;;
     frontend) echo "${FRONTEND_IMAGE_TAG:-v1.3.0-multi}" ;;
     agentenv) echo "${AGENTENV_IMAGE_TAG:-v0.1.0}" ;;
+    netmgmt) echo "${NETMGMT_IMAGE_TAG:-${IMAGE_TAG}}" ;;
     audit) echo "${AUDIT_IMAGE_TAG}" ;;
     webconsole) echo "${WEBCONSOLE_IMAGE_TAG}" ;;
     warden-init) echo "${WARDEN_INIT_IMAGE_TAG}" ;;
@@ -586,6 +587,30 @@ function build_platform_images() {
   go_build "${WORKSPACE}/KubeCube" -o mcp ./cmd/kubecube-mcp
   thin_image mcp mcp "${WORKSPACE}/KubeCube"
 
+  # Like MCP, netmgmt is optional at runtime but its image must be carried so
+  # the component switch can be turned on without a registry. Build the static
+  # binary on the build host (the source layer needs no Go base image) and keep
+  # the runtime scratch image the component's own Dockerfile uses.
+  log "building the netmgmt image (${ARCH})"
+  local netmgmt_ctx="${OUT}/.netmgmt-build"
+  rm -rf "${netmgmt_ctx}"
+  mkdir -p "${netmgmt_ctx}"
+  (
+    cd "${WORKSPACE}/kubecube-netmgmt/backend"
+    GO111MODULE=on GOPROXY=off GOFLAGS=-mod=vendor GOTOOLCHAIN=local CGO_ENABLED=0 \
+      go build -trimpath -buildvcs=false -ldflags "-s -w" -o "${netmgmt_ctx}/netmgmt" ./cmd/netmgmt
+  )
+  cat > "${netmgmt_ctx}/Dockerfile" << 'EOF'
+FROM scratch
+COPY netmgmt /netmgmt
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/netmgmt"]
+EOF
+  docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/netmgmt:$(tag_for netmgmt)" \
+    -f "${netmgmt_ctx}/Dockerfile" "${netmgmt_ctx}" > /dev/null
+  rm -rf "${netmgmt_ctx}"
+
   go_build "${WORKSPACE}/kubecube-audit" -o audit .
   thin_image audit audit "${WORKSPACE}/kubecube-audit" "$(tag_for audit)"
 
@@ -662,6 +687,7 @@ function build_platform_images() {
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/kubecube:${IMAGE_TAG}"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden:${IMAGE_TAG}"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/mcp:${IMAGE_TAG}"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/netmgmt:$(tag_for netmgmt)"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/audit:$(tag_for audit)"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/webconsole:$(tag_for webconsole)"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-init:$(tag_for warden-init)"
@@ -1073,6 +1099,7 @@ function save_images() {
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/audit:$(tag_for audit)"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/webconsole:$(tag_for webconsole)"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/mcp:${IMAGE_TAG}"
+    "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/netmgmt:$(tag_for netmgmt)"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cfssl:$(tag_for cfssl)"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/bitnami-kubectl:$(tag_for bitnami-kubectl)"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/cloudshell:$(tag_for cloudshell)"
@@ -1209,6 +1236,7 @@ KUBECUBE_METRICS_SERVER_IMAGE=$(metrics_server_image)
 KUBECUBE_CLOUDSHELL_TAG=$(tag_for cloudshell)
 KUBECUBE_FRONTEND_TAG=$(tag_for frontend)
 KUBECUBE_AGENTENV_TAG=$(tag_for agentenv)
+KUBECUBE_NETMGMT_TAG=$(tag_for netmgmt)
 KUBECUBE_VERSION=${KUBECUBE_VERSION}
 K0S_VERSION=${K0S_VERSION}
 CILIUM_VERSION=${CILIUM_VERSION}

@@ -1,6 +1,15 @@
 # v1.4.0
 
 ## Feature
+- carry the network-management component in the offline bundle and in the
+  rendered values: `build-offline-bundle.sh` builds `cmd/netmgmt` from
+  `kubecube-netmgmt/backend` into the bundle's `netmgmt` image and stages it in
+  `platform.tar`, writes `KUBECUBE_NETMGMT_TAG`, and
+  `install_kubecube.sh` renders `global.images.netmgmt` together with
+  `global.componentsEnable.netmgmt` from `NETMGMT_ENABLE`. Enabling the
+  component after install no longer needs a registry. The pivot overlay also
+  selects the ingress controller's internal `NodePort` Service when ingress is
+  enabled, so it does not depend on a cloud load balancer
 - carry the MCP server in the offline bundle and in the rendered values:
   `build-offline-bundle.sh` builds `cmd/kubecube-mcp` into the bundle's `mcp`
   image and stages it in `platform.tar`, and `install_kubecube.sh` renders

@@ -111,6 +111,9 @@ global:
     # --set-string global.componentsEnable.mcp=true after installing the chart;
     # the image is here so that switch needs no registry.
     mcp: mcp:${KUBECUBE_IMAGE_TAG}
+    # The network-management component is optional, but its image is carried
+    # so the switch below needs no registry.
+    netmgmt: netmgmt:${KUBECUBE_NETMGMT_TAG:-${KUBECUBE_IMAGE_TAG}}
     cloudshell: cloudshell:${KUBECUBE_CLOUDSHELL_TAG:-${KUBECUBE_IMAGE_TAG}}
     frontend: frontend:${KUBECUBE_FRONTEND_TAG:-${KUBECUBE_IMAGE_TAG}}
     agentenv: agentenv:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
@@ -161,12 +164,17 @@ global:
     # Default off, like the chart default it overrides; the offline bundle does
     # carry the image (see images.mcp above), so turning it on needs no network.
     mcp: "false"
+    netmgmt: "${NETMGMT_ENABLE:-false}"
     agentenv: "${AGENTENV_ENABLE:-false}"
 
   dependencesEnable:
-    ingressController: "${INGRESS_CONTROLLER_ENABLE}" # optional: the bundle does not carry its images
+    ingressController: "${INGRESS_CONTROLLER_ENABLE}" # optional: the bundle stages its images
     localPathStorage: "${LOCAL_PATH_STORAGE_ENABLE}"
     metricServer: "${metric_server}" # k0s ships its own, so this stays "false" there.
+  # The bundled controller runs on hostNetwork. Without a cloud load balancer
+  # its LoadBalancer Service would stay pending forever, so expose it on the
+  # nodes with the chart's internal NodePort option instead.
+  ingressControllerServiceType: NodePort
 
   localKubeConfig: $(cat /root/.kube/config | base64 -w 0) # local cluster kubeconfig base64
   pivotKubeConfig: $(cat /root/.kube/config | base64 -w 0) # pivot cluster kubeconfig base64
