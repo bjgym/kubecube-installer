@@ -21,6 +21,17 @@ USE_IMAGETOOLS="${USE_IMAGETOOLS:-false}"
 MODE="${MODE:-mirror}"
 BUNDLE_MODE="${BUNDLE_MODE:-false}"
 
+DOCKER_HUB_MIRROR="${DOCKER_HUB_MIRROR:-}"
+DOCKER_HUB_MIRROR="${DOCKER_HUB_MIRROR%/}"
+KUBECUBE_DOCKER_MIRROR="${KUBECUBE_DOCKER_MIRROR:-}"
+KUBECUBE_DOCKER_MIRROR="${KUBECUBE_DOCKER_MIRROR%/}"
+K8S_REGISTRY_MIRROR="${K8S_REGISTRY_MIRROR:-}"
+K8S_REGISTRY_MIRROR="${K8S_REGISTRY_MIRROR%/}"
+KUBECTL_MIRROR="${KUBECTL_MIRROR:-https://dl.k8s.io/release}"
+KUBECTL_MIRROR="${KUBECTL_MIRROR%/}"
+ALPINE_MIRROR="${ALPINE_MIRROR:-}"
+ALPINE_MIRROR="${ALPINE_MIRROR%/}"
+
 AUDIT_IMAGE_TAG="${AUDIT_IMAGE_TAG:-v1.2.0}"
 WEBCONSOLE_IMAGE_TAG="${WEBCONSOLE_IMAGE_TAG:-v1.3.0}"
 WARDEN_INIT_IMAGE_TAG="${WARDEN_INIT_IMAGE_TAG:-v1.8.2}"
@@ -203,33 +214,66 @@ mirror_image() {
 }
 
 build_audit() {
-  buildx_build \
-    "${WORKSPACE_DIR}/kubecube-audit" \
-    "${WORKSPACE_DIR}/kubecube-audit/Dockerfile" \
-    "${REGISTRY}/${NAMESPACE}/audit:${AUDIT_IMAGE_TAG}"
+  if [ -n "${DOCKER_HUB_MIRROR}" ]; then
+    buildx_build \
+      "${WORKSPACE_DIR}/kubecube-audit" \
+      "${WORKSPACE_DIR}/kubecube-audit/Dockerfile" \
+      "${REGISTRY}/${NAMESPACE}/audit:${AUDIT_IMAGE_TAG}" \
+      --build-arg "GO_IMAGE=${DOCKER_HUB_MIRROR}/library/golang:1.16" \
+      --build-arg "RUNTIME_IMAGE=${DOCKER_HUB_MIRROR}/library/alpine:3.13.4"
+  else
+    buildx_build \
+      "${WORKSPACE_DIR}/kubecube-audit" \
+      "${WORKSPACE_DIR}/kubecube-audit/Dockerfile" \
+      "${REGISTRY}/${NAMESPACE}/audit:${AUDIT_IMAGE_TAG}"
+  fi
 }
 
 build_webconsole() {
-  buildx_build \
-    "${WORKSPACE_DIR}/kubecube-webconsole" \
-    "${WORKSPACE_DIR}/kubecube-webconsole/Dockerfile" \
-    "${REGISTRY}/${NAMESPACE}/webconsole:${WEBCONSOLE_IMAGE_TAG}"
+  if [ -n "${DOCKER_HUB_MIRROR}" ]; then
+    buildx_build \
+      "${WORKSPACE_DIR}/kubecube-webconsole" \
+      "${WORKSPACE_DIR}/kubecube-webconsole/Dockerfile" \
+      "${REGISTRY}/${NAMESPACE}/webconsole:${WEBCONSOLE_IMAGE_TAG}" \
+      --build-arg "GO_IMAGE=${DOCKER_HUB_MIRROR}/library/golang:1.15" \
+      --build-arg "RUNTIME_IMAGE=${DOCKER_HUB_MIRROR}/library/debian:stretch-slim"
+  else
+    buildx_build \
+      "${WORKSPACE_DIR}/kubecube-webconsole" \
+      "${WORKSPACE_DIR}/kubecube-webconsole/Dockerfile" \
+      "${REGISTRY}/${NAMESPACE}/webconsole:${WEBCONSOLE_IMAGE_TAG}"
+  fi
 }
 
 build_warden_init() {
   if [ ! -f "${HOTPLUGS_DIR}/third-charts.tar.gz" ] && [ "${DRY_RUN}" = "false" ]; then
     (cd "${HOTPLUGS_DIR}" && sh compress.sh)
   fi
-  buildx_build \
-    "${HOTPLUGS_DIR}" \
-    "${HOTPLUGS_DIR}/Dockerfile" \
-    "${REGISTRY}/${NAMESPACE}/warden-init:${WARDEN_INIT_IMAGE_TAG}"
+  if [ -n "${DOCKER_HUB_MIRROR}" ]; then
+    buildx_build \
+      "${HOTPLUGS_DIR}" \
+      "${HOTPLUGS_DIR}/Dockerfile" \
+      "${REGISTRY}/${NAMESPACE}/warden-init:${WARDEN_INIT_IMAGE_TAG}" \
+      --build-arg "BASE_IMAGE=${DOCKER_HUB_MIRROR}/library/alpine:3.18"
+  else
+    buildx_build \
+      "${HOTPLUGS_DIR}" \
+      "${HOTPLUGS_DIR}/Dockerfile" \
+      "${REGISTRY}/${NAMESPACE}/warden-init:${WARDEN_INIT_IMAGE_TAG}"
+  fi
 }
 
 build_warden_dependence() {
-  mirror_image \
-    "${REGISTRY}/${NAMESPACE}/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}" \
-    "docker.io/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}"
+  if [ -n "${KUBECUBE_DOCKER_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}" \
+      "docker.io/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}"
+  else
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}" \
+      "docker.io/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}"
+  fi
 }
 
 build_cfssl_source() {
@@ -238,11 +282,17 @@ build_cfssl_source() {
   mkdir -p "${_source_context}"
   cat > "${_source_context}/Dockerfile" <<'EOF'
 ARG BUILDPLATFORM
-FROM --platform=${BUILDPLATFORM} golang:1.22-alpine AS builder
+ARG GO_IMAGE=golang:1.22-alpine
+ARG RUNTIME_IMAGE=alpine:3.18
+FROM --platform=${BUILDPLATFORM} ${GO_IMAGE} AS builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG CFSSL_VERSION
-RUN apk add --no-cache ca-certificates \
+ARG ALPINE_MIRROR=""
+RUN if [ -n "${ALPINE_MIRROR}" ]; then \
+      sed -i "s|https\?://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|g" /etc/apk/repositories; \
+    fi \
+    && apk add --no-cache ca-certificates \
     && mkdir -p /out \
     && GOBIN=/out GO111MODULE=on CGO_ENABLED=0 \
        GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
@@ -251,20 +301,32 @@ RUN apk add --no-cache ca-certificates \
        GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
        go install "github.com/cloudflare/cfssl/cmd/cfssljson@${CFSSL_VERSION}"
 
-FROM alpine:3.18
-RUN apk add --no-cache bash openssl
+FROM ${RUNTIME_IMAGE}
+ARG ALPINE_MIRROR=""
+RUN if [ -n "${ALPINE_MIRROR}" ]; then \
+      sed -i "s|https\?://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|g" /etc/apk/repositories; \
+    fi \
+    && apk add --no-cache bash openssl
 COPY --from=builder /out/cfssl /out/cfssljson /usr/local/bin/
 EOF
   buildx_build \
     "${_source_context}" \
     "${_source_context}/Dockerfile" \
     "${REGISTRY}/${NAMESPACE}/cfssl:${CFSSL_IMAGE_TAG}" \
-    --build-arg "CFSSL_VERSION=${CFSSL_VERSION}"
+    --build-arg "CFSSL_VERSION=${CFSSL_VERSION}" \
+    --build-arg "GO_IMAGE=${DOCKER_HUB_MIRROR:-docker.io}/library/golang:1.22-alpine" \
+    --build-arg "RUNTIME_IMAGE=${DOCKER_HUB_MIRROR:-docker.io}/library/alpine:3.18" \
+    --build-arg "ALPINE_MIRROR=${ALPINE_MIRROR}"
 }
 
 build_cfssl() {
   if [ "${MODE}" = "source" ]; then
     build_cfssl_source
+  elif [ -n "${KUBECUBE_DOCKER_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/cfssl:${CFSSL_IMAGE_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/cfssl:${CFSSL_IMAGE_TAG}" \
+      "docker.io/kubecube/cfssl:${CFSSL_IMAGE_TAG}"
   else
     mirror_image \
       "${REGISTRY}/${NAMESPACE}/cfssl:${CFSSL_IMAGE_TAG}" \
@@ -277,25 +339,39 @@ build_kubectl_source() {
   _source_context="${TMP_DIR}/kubectl"
   mkdir -p "${_source_context}"
   cat > "${_source_context}/Dockerfile" <<'EOF'
-FROM alpine:3.18
+ARG RUNTIME_IMAGE=alpine:3.18
+FROM ${RUNTIME_IMAGE}
 ARG TARGETARCH
 ARG KUBECTL_VERSION
-RUN apk add --no-cache bash ca-certificates curl \
+ARG KUBECTL_MIRROR=https://dl.k8s.io/release
+ARG ALPINE_MIRROR=""
+RUN if [ -n "${ALPINE_MIRROR}" ]; then \
+      sed -i "s|https\?://dl-cdn.alpinelinux.org/alpine|${ALPINE_MIRROR}|g" /etc/apk/repositories; \
+    fi \
+    && apk add --no-cache bash ca-certificates curl \
     && arch="${TARGETARCH:-amd64}" \
     && curl -fsSL -o /usr/local/bin/kubectl \
-       "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${arch}/kubectl" \
+       "${KUBECTL_MIRROR}/${KUBECTL_VERSION}/bin/linux/${arch}/kubectl" \
     && chmod 0755 /usr/local/bin/kubectl
 EOF
   buildx_build \
     "${_source_context}" \
     "${_source_context}/Dockerfile" \
     "${REGISTRY}/${NAMESPACE}/bitnami-kubectl:${BITNAMI_KUBECTL_IMAGE_TAG}" \
-    --build-arg "KUBECTL_VERSION=${KUBECTL_VERSION}"
+    --build-arg "KUBECTL_VERSION=${KUBECTL_VERSION}" \
+    --build-arg "KUBECTL_MIRROR=${KUBECTL_MIRROR}" \
+    --build-arg "RUNTIME_IMAGE=${DOCKER_HUB_MIRROR:-docker.io}/library/alpine:3.18" \
+    --build-arg "ALPINE_MIRROR=${ALPINE_MIRROR}"
 }
 
 build_bitnami_kubectl() {
   if [ "${MODE}" = "source" ]; then
     build_kubectl_source
+  elif [ -n "${KUBECUBE_DOCKER_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/bitnami-kubectl:${BITNAMI_KUBECTL_IMAGE_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/bitnami-kubectl:${BITNAMI_KUBECTL_IMAGE_TAG}" \
+      "docker.io/kubecube/bitnami-kubectl:${BITNAMI_KUBECTL_IMAGE_TAG}"
   else
     mirror_image \
       "${REGISTRY}/${NAMESPACE}/bitnami-kubectl:${BITNAMI_KUBECTL_IMAGE_TAG}" \
@@ -304,36 +380,100 @@ build_bitnami_kubectl() {
 }
 
 build_ingress_controller() {
-  mirror_image \
-    "${REGISTRY}/${NAMESPACE}/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
-    "docker.io/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
-    "registry.k8s.io/ingress-nginx/controller:${INGRESS_CONTROLLER_IMAGE_TAG}"
+  if [ -n "${KUBECUBE_DOCKER_MIRROR}" ] && [ -n "${K8S_REGISTRY_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "${K8S_REGISTRY_MIRROR}/ingress-nginx/controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "docker.io/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "registry.k8s.io/ingress-nginx/controller:${INGRESS_CONTROLLER_IMAGE_TAG}"
+  elif [ -n "${KUBECUBE_DOCKER_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "docker.io/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "registry.k8s.io/ingress-nginx/controller:${INGRESS_CONTROLLER_IMAGE_TAG}"
+  elif [ -n "${K8S_REGISTRY_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "${K8S_REGISTRY_MIRROR}/ingress-nginx/controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "docker.io/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "registry.k8s.io/ingress-nginx/controller:${INGRESS_CONTROLLER_IMAGE_TAG}"
+  else
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "docker.io/kubecube/ingress-nginx-controller:${INGRESS_CONTROLLER_IMAGE_TAG}" \
+      "registry.k8s.io/ingress-nginx/controller:${INGRESS_CONTROLLER_IMAGE_TAG}"
+  fi
 }
 
 build_ingress_certgen() {
-  mirror_image \
-    "${REGISTRY}/${NAMESPACE}/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}" \
-    "docker.io/kubecube/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}"
+  if [ -n "${KUBECUBE_DOCKER_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}" \
+      "docker.io/kubecube/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}"
+  else
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}" \
+      "docker.io/kubecube/ingress-nginx-kube-webhook-certgen:${INGRESS_CERTGEN_IMAGE_TAG}"
+  fi
 }
 
 build_local_path_provisioner() {
-  mirror_image \
-    "${REGISTRY}/${NAMESPACE}/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
-    "docker.io/kubecube/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
-    "docker.io/rancher/local-path-provisioner:v0.0.19"
+  if [ -n "${KUBECUBE_DOCKER_MIRROR}" ] && [ -n "${DOCKER_HUB_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "${DOCKER_HUB_MIRROR}/rancher/local-path-provisioner:v0.0.19" \
+      "docker.io/kubecube/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "docker.io/rancher/local-path-provisioner:v0.0.19"
+  elif [ -n "${KUBECUBE_DOCKER_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "docker.io/kubecube/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "docker.io/rancher/local-path-provisioner:v0.0.19"
+  elif [ -n "${DOCKER_HUB_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "${DOCKER_HUB_MIRROR}/rancher/local-path-provisioner:v0.0.19" \
+      "docker.io/kubecube/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "docker.io/rancher/local-path-provisioner:v0.0.19"
+  else
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "docker.io/kubecube/rancher-local-path-provisioner:${LOCAL_PATH_PROVISIONER_TAG}" \
+      "docker.io/rancher/local-path-provisioner:v0.0.19"
+  fi
 }
 
 build_busybox() {
-  mirror_image \
-    "${REGISTRY}/${NAMESPACE}/busybox:${LOCAL_PATH_CONFIGMAP_TAG}" \
-    "docker.io/kubecube/busybox:${LOCAL_PATH_CONFIGMAP_TAG}"
+  if [ -n "${KUBECUBE_DOCKER_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/busybox:${LOCAL_PATH_CONFIGMAP_TAG}" \
+      "${KUBECUBE_DOCKER_MIRROR}/kubecube/busybox:${LOCAL_PATH_CONFIGMAP_TAG}" \
+      "docker.io/kubecube/busybox:${LOCAL_PATH_CONFIGMAP_TAG}"
+  else
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/busybox:${LOCAL_PATH_CONFIGMAP_TAG}" \
+      "docker.io/kubecube/busybox:${LOCAL_PATH_CONFIGMAP_TAG}"
+  fi
 }
 
 build_metrics_server() {
-  mirror_image \
-    "${REGISTRY}/${NAMESPACE}/metrics-server:${METRICS_SERVER_VERSION}" \
-    "docker.io/kubecube/metrics-server:${METRICS_SERVER_VERSION}" \
-    "registry.k8s.io/metrics-server/metrics-server:${METRICS_SERVER_VERSION}"
+  if [ -n "${K8S_REGISTRY_MIRROR}" ]; then
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/metrics-server:${METRICS_SERVER_VERSION}" \
+      "${K8S_REGISTRY_MIRROR}/metrics-server/metrics-server:${METRICS_SERVER_VERSION}" \
+      "docker.io/kubecube/metrics-server:${METRICS_SERVER_VERSION}" \
+      "registry.k8s.io/metrics-server/metrics-server:${METRICS_SERVER_VERSION}"
+  else
+    mirror_image \
+      "${REGISTRY}/${NAMESPACE}/metrics-server:${METRICS_SERVER_VERSION}" \
+      "docker.io/kubecube/metrics-server:${METRICS_SERVER_VERSION}" \
+      "registry.k8s.io/metrics-server/metrics-server:${METRICS_SERVER_VERSION}"
+  fi
 }
 
 build_all() {

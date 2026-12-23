@@ -780,7 +780,7 @@ agentenv_upstream_images=(
   docker.io/library/postgres:16-alpine
   docker.io/alpine/git:2.45.2
   docker.io/alpine/socat:latest
-  docker.io/coredns/coredns:v1.11.1
+  registry.k8s.io/coredns/coredns:v1.11.1
   docker.io/library/alpine:3.20
   gcr.io/kaniko-project/executor:v1.23.2-debug
 )

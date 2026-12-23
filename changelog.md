@@ -44,6 +44,7 @@
   scoped-credential acceptance, and the egress blocker they use
 
 ## BugFix
+- stage CoreDNS v1.11.1 from `registry.k8s.io/coredns/coredns` for AgentEnv bundles. The Docker Hub repository has no tag with the leading `v`.
 - `member-bootstrap.sh` and `install_member.sh` complete the console's
   one-command registration without a hand-edited `install.conf`. The bootstrap
   takes `--console` plus `--image-registry`, `--image-project` and `--image-tag`
@@ -65,6 +66,7 @@
   credential instead of minting a `warden-agent` token with the pivot admin
   kubeconfig, then writes the member's scoped kubeconfig back onto its `Cluster`
   object
+
 - use `docker-hub.gitee.work/gitee-test` by default and record per-image tags in `bundle.env` so pivot and member installs pull the archived images
 - `cleanup.sh` uninstalls what it says it uninstalls. Tested with `all` against a
   live kubeadm cluster it reported "kubernetes uninstall success" and exited 0
