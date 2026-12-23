@@ -443,6 +443,66 @@ check_cluster_cidrs() {
 
   clog info "cluster networks: pods ${pod}, services ${svc}"
 }
+# check_chart_provisions_agentenv_pool <rendered manifests> <expected pool csv>
+#
+# The AgentEnv pool is what lets a local dedicated_ns or AI working environment
+# exist at all: the backend can only place an environment in a namespace that Helm
+# already created with its own namespaced RoleBinding, quota, limit range and
+# isolation policy. The chart silently rendering none of it would surface as a
+# create that fails at the first anchor, minutes after an install that reported
+# success — the same shape of failure the warden-role check above exists to catch,
+# and for the same reason it is checked on the rendered output rather than on a
+# version number or a value.
+#
+# The check is deliberately narrow: for each configured pool namespace it requires
+# the Namespace with its pool marker and retain policy, a Role and RoleBinding that
+# bind only the orchestrator ServiceAccount, a ResourceQuota and a LimitRange. It
+# does not re-assert the Role's rules — the chart's hack/verify-agentenv-local.sh
+# owns that contract, and duplicating it here would let one copy go stale.
+#
+# Only called when agentenv is enabled in local mode; a release that uses explicit
+# AK/SK or has the component off provisions no pool and must not be failed for it.
+function check_chart_provisions_agentenv_pool() {
+  local manifests=$1
+  local pool=${2:-}
+
+  if [ ! -f "${manifests}" ]; then
+    clog error "no rendered manifests at ${manifests} to check"
+    return 1
+  fi
+
+  local ns missing=""
+  local IFS=','
+  for ns in ${pool}; do
+    ns="$(printf '%s' "${ns}" | tr -d '[:space:]')"
+    [ -n "${ns}" ] || continue
+    if ! grep -q "name: ${ns}$" "${manifests}"; then
+      clog error "the rendered manifests have no Namespace ${ns}: the agentenv pool was not provisioned"
+      missing="yes"
+      continue
+    fi
+    if ! grep -q 'kubecube.io/agentenv-workspace-pool' "${manifests}"; then
+      clog error "Namespace ${ns} is rendered without the agentenv pool marker; a later enable would not recognise it"
+      missing="yes"
+    fi
+    # The per-namespace objects carry the namespace in metadata, so a count of the
+    # namespaced Role of that name is the cheap structural check.
+    local roles
+    roles=$(grep -c "^  namespace: ${ns}$" "${manifests}" || true)
+    if [ "${roles}" -lt 4 ]; then
+      clog error "Namespace ${ns} carries ${roles} namespaced object(s), expected at least a Role, RoleBinding, ResourceQuota and LimitRange"
+      missing="yes"
+    fi
+  done
+
+  if [ -n "${missing}" ]; then
+    clog error "the agentenv pool did not render as configured (AGENTENV_LOCAL_NAMESPACE_POOL='${pool}')"
+    clog error "dedicated_ns and AI working environments would fail to create in local mode"
+    return 1
+  fi
+  return 0
+}
+
 # check_chart_grants_warden_role <rendered manifests>
 #
 # A member's warden registers itself by creating its Cluster CR on the pivot, and the

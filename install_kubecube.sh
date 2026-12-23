@@ -53,12 +53,69 @@ if [ ! -z ${KUBERNETES_BIND_ADDRESS} ]; then
   IPADDR=${KUBERNETES_BIND_ADDRESS}
 fi
 
+# validate_namespace_pool refuses a pool that would install something the operator
+# did not mean. The chart refuses these too, but it refuses them after an
+# `helm upgrade --install` has already pulled images and waited; a typo in
+# install.conf should stop the install in the first second, and the message should
+# say which value is wrong.
+#
+# The pool namespaces are exclusive: two environments in one namespace is exactly
+# what the pool exists to prevent, so a duplicate is an error rather than a
+# de-duplicated list. The source workspace is not part of the pool either — shared
+# and exclusive environments have different lifecycles — and a name that is not a
+# legal DNS subdomain would be rejected by the API server halfway through a create.
+function validate_namespace_pool() {
+  local raw=$1
+  local source=${2:-agentenv-workloads}
+  local seen=" " item
+  local IFS=','
+  for item in ${raw}; do
+    item="$(printf '%s' "${item}" | tr -d '[:space:]')"
+    if [ -z "${item}" ]; then
+      clog error "AGENTENV_LOCAL_NAMESPACE_POOL has an empty entry: '${raw}'"
+      return 1
+    fi
+    if ! printf '%s' "${item}" | grep -Eq '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'; then
+      clog error "AGENTENV_LOCAL_NAMESPACE_POOL entry '${item}' is not a legal namespace name"
+      return 1
+    fi
+    if [ "${item}" = "${source}" ]; then
+      clog error "AGENTENV_LOCAL_NAMESPACE_POOL must not include the shared workspace '${source}'"
+      return 1
+    fi
+    case "${seen}" in
+      *" ${item} "*)
+        clog error "AGENTENV_LOCAL_NAMESPACE_POOL lists '${item}' more than once: a pool namespace is exclusive to one environment"
+        return 1
+        ;;
+    esac
+    seen="${seen}${item} "
+  done
+  return 0
+}
+
+# render_namespace_pool turns the comma-separated AGENTENV_LOCAL_NAMESPACE_POOL
+# into the YAML sequence read by agentenv.local.namespacePool. It keeps the
+# configured order; validation happened in validate_namespace_pool.
+function render_namespace_pool() {
+  local raw="${AGENTENV_LOCAL_NAMESPACE_POOL:-agentenv-isolated-0,agentenv-isolated-1}"
+  local item
+  local IFS=','
+  for item in ${raw}; do
+    item="$(printf '%s' "${item}" | tr -d '[:space:]')"
+    [ -n "${item}" ] || continue
+    printf '      - "%s"\n' "${item}"
+  done
+}
+
 function render_values() {
   # k0s ships its own metrics-server, and the chart's subchart collides with it:
   # helm refuses to adopt the ServiceAccount k0s already created, and the whole
   # release fails with "exists and cannot be imported into the current release".
   # The cluster has metrics either way; this only decides who provides them.
   local metric_server="${METRIC_SERVER_ENABLE}"
+  local namespace_pool
+  namespace_pool="$(render_namespace_pool)"
   if [ "${KUBERNETES_DISTRO}" = "k0s" ]; then
     metric_server="false"
   fi
@@ -188,10 +245,15 @@ global:
   pivotKubeConfig: $(cat /root/.kube/config | base64 -w 0) # pivot cluster kubeconfig base64
 
 # AgentEnv defaults to the local ServiceAccount identity when no explicit AK/SK
-# is supplied. The workspace labels are optional and only pair together.
+# is supplied. The workspace labels are optional and only pair together. The
+# pool is the exclusive namespace set used by local dedicated_ns and AI working
+# environments; the chart receives it as a list and passes the same names to the
+# backend as comma-separated AGENTENV_LOCAL_NAMESPACE_POOL.
 agentenv:
   local:
     enabled: true
+    namespacePool:
+${namespace_pool}
     workspace:
       tenant: "${AGENTENV_LOCAL_TENANT:-}"
       project: "${AGENTENV_LOCAL_PROJECT:-}"
@@ -234,6 +296,16 @@ function wait_platform_ready() {
   exit 1
 }
 
+# AgentEnv is the only component with an exclusive-namespace pool, and the pool is
+# what makes dedicated_ns and AI working environments possible in local mode. Check
+# the configured list before rendering, so a bad one fails here rather than after a
+# fifteen-minute install.
+if [ "${AGENTENV_ENABLE}" = "true" ]; then
+  validate_namespace_pool "${AGENTENV_LOCAL_NAMESPACE_POOL:-agentenv-isolated-0,agentenv-isolated-1}" \
+    || exit 1
+  clog info "agentenv namespace pool: ${AGENTENV_LOCAL_NAMESPACE_POOL:-agentenv-isolated-0,agentenv-isolated-1}"
+fi
+
 render_values
 
 # Render once before installing. A chart that cannot render would fail the install anyway,
@@ -247,6 +319,10 @@ if ! /usr/local/bin/helm template kubecube /etc/kubecube/kubecube-chart -n "${IN
   exit 1
 fi
 check_chart_grants_warden_role ./rendered-manifests.yaml || exit 1
+if [ "${AGENTENV_ENABLE}" = "true" ]; then
+  check_chart_provisions_agentenv_pool ./rendered-manifests.yaml \
+    "${AGENTENV_LOCAL_NAMESPACE_POOL:-agentenv-isolated-0,agentenv-isolated-1}" || exit 1
+fi
 
 clog info "deploy kubecube"
 # upgrade --install converges a rerun on the existing release and records each
