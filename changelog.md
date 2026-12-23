@@ -31,7 +31,13 @@
   the chart keeps envd closed instead of opening it to every source: a failed
   seed is visible, a port-only rule is a silent hole. Nothing is hardcoded, the
   worker nodes are never included, and a deployment without the pool renders no
-  variable.
+  variable. Detection does not assume the node IP: on a Calico IPIP pivot the
+  apiserver is hostNetwork on the master's node IP but reaches Pods on another
+  node through `tunl0` with that tunnel's own source address, so a policy naming
+  the node IP blocks the Pod Proxy and the environment's seed never runs. The
+  installer asks the kernel (`ip route get`) on the control-plane node which
+  source it would pick and falls back to the node's `InternalIP` only when no
+  tunnel is in play.
 - wire the AgentEnv local identity defaults into the pivot values: render the
   full AgentEnv image set (`agentenvPostgres`, `agentenvCoreDNS`,
   `agentenvGit`, `agentenvSocat`, `pipelineScript`, `pipelineBuilder`,

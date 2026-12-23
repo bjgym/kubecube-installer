@@ -114,15 +114,55 @@ function detect_control_plane_cidrs() {
     printf '%s' "${configured}"
     return 0
   fi
-  local ip
-  for ip in $(kubectl get nodes --no-headers \
-      -o custom-columns='ROLE:.metadata.labels.node-role\.kubernetes\.io/control-plane,IP:.status.addresses[?(@.type=="InternalIP")].address' \
-      2>/dev/null | awk '$1 != "<none>" {print $2}'); do
-    [ -n "${ip}" ] || continue
-    printf '%s/32' "${ip}"
-    printf ','
-  done | sed 's/,*$//'
+
+  # The address that matters is the one the apiserver's Pod Proxy actually leaves
+  # from, and on a Calico IPIP pivot that is NOT the node's InternalIP. Measured on
+  # this cluster: the apiserver is hostNetwork on the master's 172.20.0.37, but a
+  # request to a Pod on another node is routed through tunl0 with source
+  # 10.244.47.0/32, so a policy naming 172.20.0.37/32 blocks the proxy entirely and
+  # the environment's seed never runs. Ask the kernel which source it would pick,
+  # and only fall back to the node IP when no tunnel is in play.
+  local cp_node cp_ip
+  cp_node=$(kubectl get nodes --no-headers \
+    -o custom-columns='ROLE:.metadata.labels.node-role\.kubernetes\.io/control-plane,NAME:.metadata.name' \
+    2>/dev/null | awk '$1 != "<none>" {print $2; exit}')
+  if [ -z "${cp_node}" ]; then
+    cp_node=$(kubectl get nodes --no-headers \
+      -o custom-columns='ROLE:.metadata.labels.node-role\.kubernetes\.io/master,NAME:.metadata.name' \
+      2>/dev/null | awk '$1 != "<none>" {print $2; exit}')
+  fi
+  if [ -z "${cp_node}" ]; then
+    return 0
+  fi
+
+  # A sample Pod IP from another node is what the proxy crosses the tunnel to reach.
+  local sample
+  sample=$(kubectl get pods -A -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{.status.podIP}{"\n"}{end}' \
+    2>/dev/null | awk -v n="${cp_node}" '$1 != n && $2 != "" {print $2; exit}')
+  if [ -z "${sample}" ]; then
+    sample=$(kubectl get pods -A -o jsonpath='{range .items[*]}{.status.podIP}{"\n"}{end}' \
+      2>/dev/null | awk '$1 != "" {print $1; exit}')
+  fi
+
+  local src=""
+  if [ -n "${sample}" ]; then
+    # `ip route get` on the control-plane node reports the source the kernel picks.
+    src=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "${cp_node}" \
+      "ip route get ${sample} 2>/dev/null | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'" 2>/dev/null | head -1)
+  fi
+  if [ -z "${src}" ]; then
+    # No tunnel: the node's own address is the source.
+    src=$(kubectl get nodes --no-headers \
+      -o custom-columns='NAME:.metadata.name,IP:.status.addresses[?(@.type=="InternalIP")].address' \
+      2>/dev/null | awk -v n="${cp_node}" '$1 == n {print $2; exit}')
+  fi
+  [ -n "${src}" ] || return 0
+  printf '%s/32' "${src}"
 }
+
+# render_proxy_source_cidrs turns that CSV into the YAML sequence read by
+# agentenv.local.pool.proxySourceCIDRs. An empty value renders an empty list, which
+# the chart treats as "keep the pooled envd port closed".
 
 # render_proxy_source_cidrs turns that CSV into the YAML sequence read by
 # agentenv.pool.proxySourceCIDRs. An empty value renders an empty list, which the

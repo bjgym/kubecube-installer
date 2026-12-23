@@ -23,7 +23,14 @@ checked for every configured namespace after the dry-run render.
 `hack/verify-agentenv-pool.sh` verifies that path offline.
 
 `AGENTENV_POOL_PROXY_SOURCE_CIDRS` names the control-plane addresses the
-kube-apiserver Pod Proxy connects from. A pooled environment's per-environment
+kube-apiserver Pod Proxy connects from. It is **not** the node's `InternalIP` on
+every cluster: measured on a Calico IPIP pivot, the apiserver is `hostNetwork`
+on the master's `172.20.0.37`, but a request to a Pod on another node is routed
+through `tunl0` with source `10.244.47.0/32`, so a policy naming the node IP
+blocks the proxy and the environment's seed never runs. The installer therefore
+asks the kernel (`ip route get`) on the control-plane node which source it would
+pick, falling back to the node's `InternalIP` only when no tunnel is in play,
+and an explicit `AGENTENV_POOL_PROXY_SOURCE_CIDRS` still overrides both. A pooled environment's per-environment
 policy admits envd (18080) and noVNC (6080) only from those addresses, because
 the apiserver runs with `hostNetwork` and no namespace or pod selector can name
 it. Leave it empty and the installer reads every control-plane node's `InternalIP`

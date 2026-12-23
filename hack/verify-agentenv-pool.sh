@@ -186,16 +186,30 @@ detect_case() { # label expected_csv [env override]
     pass "${label}"
   fi
 }
-# kubectl is stubbed: one control-plane node and one worker. The worker's address
-# must never appear, or the pool would admit a source that is not the apiserver.
+# kubectl and ssh are stubbed. The measured Calico IPIP case is the one that matters:
+# the apiserver is hostNetwork on the master's node IP, yet crosses tunl0 to reach a
+# Pod on another node with the tunnel's own source. A detection that returned the
+# node IP would block the Pod Proxy entirely, so these cases assert the tunnel
+# address wins, the worker's address never appears, and an explicit value overrides.
 mkdir -p "${workdir}/stub"
 cat > "${workdir}/stub/kubectl" <<'STUB'
 #!/usr/bin/env bash
-printf 'true 10.9.9.9\n<none> 10.9.9.10\n'
+case "$*" in
+  *jsonpath*nodeName*) printf 'worker-1 10.9.9.50\n' ;;
+  *jsonpath*podIP*)    printf '10.9.9.50\n' ;;
+  *control-plane*)     printf 'true master-1\n<none> worker-1\n' ;;
+  *InternalIP*)        printf 'master-1 10.9.9.9\n' ;;
+  *)                   printf 'true master-1\n<none> worker-1\n' ;;
+esac
 STUB
 chmod +x "${workdir}/stub/kubectl"
+cat > "${workdir}/stub/ssh" <<'STUB'
+#!/usr/bin/env bash
+printf '10.244.47.0\n'
+STUB
+chmod +x "${workdir}/stub/ssh"
 PATH="${workdir}/stub:${PATH}" detect_case \
-  'the installer detects the control-plane address only' '10.9.9.9/32'
+  'the tunnel source wins over the node IP (Calico IPIP)' '10.244.47.0/32'
 PATH="${workdir}/stub:${PATH}" detect_case \
   'an explicit list overrides detection' '10.1.1.1/32,10.1.1.2/32' '10.1.1.1/32,10.1.1.2/32'
 
