@@ -56,8 +56,10 @@ INGRESS_CERTGEN_IMAGE_TAG=${INGRESS_CERTGEN_IMAGE_TAG:-v1.1.1}
 LOCAL_PATH_PROVISIONER_TAG=${LOCAL_PATH_PROVISIONER_TAG:-v0.0.19-m}
 LOCAL_PATH_CONFIGMAP_TAG=${LOCAL_PATH_CONFIGMAP_TAG:-latest-m}
 # The frontend image's two bases. Its Dockerfile pins them too; these are what the
-# builder pulls from a mirror this network can reach before building it.
-NODE_VERSION=${NODE_VERSION:-12.18.0}
+# builder pulls from a mirror this network can reach before building it. The
+# builder stage moved to Node 24 when the console moved to React 19/Vite, and the
+# base is the alpine variant the Dockerfile names.
+NODE_VERSION=${NODE_VERSION:-24}
 NGINX_VERSION=${NGINX_VERSION:-1.27}
 # Flipped to true by build_frontend_image when it actually builds that image, and
 # written into the bundle's install.conf. A bundle whose workspace has no
@@ -82,6 +84,22 @@ source <(sed 's/\r$//' "${INSTALLER_DIR}/install.conf")
 KUBERNETES_DISTRO=${BUNDLE_DISTRO:-${KUBERNETES_DISTRO}}
 KUBERNETES_VERSION=${BUNDLE_KUBERNETES_VERSION:-${KUBERNETES_VERSION}}
 AGENTENV_ENABLE=${BUNDLE_AGENTENV_ENABLE:-${AGENTENV_ENABLE:-false}}
+# Default the build mode here, too: the script runs with set -u and
+# BUNDLE_MINIMAL is read in preflight and Main, where an unset one aborts the
+# build before it starts ("BUNDLE_MINIMAL: unbound variable").
+BUNDLE_MINIMAL=${BUNDLE_MINIMAL:-false}
+
+# Repack mode is for changes to the installer scripts only. It verifies the
+# existing bundle and its artifact settings first, then reuses the images,
+# charts, binaries and offline packages while replacing only the scripts and
+# bundle metadata. It never builds, saves or pushes images.
+BUNDLE_REPACK_ONLY=${BUNDLE_REPACK_ONLY:-false}
+
+# The scripts copied into manifests/ (entry.sh is also copied to the bundle root).
+INSTALLER_BUNDLE_SCRIPT_FILES=(
+  entry.sh install.sh install_k8s.sh install_k0s.sh install_kubecube.sh install_member.sh utils.sh
+  cleanup.sh cleanup-blank.sh prepare-build-host.sh build-offline-bundle.sh normalize-image-tar.py
+)
 
 # The minimal-mode guard lives in Main(), not here: BUNDLE_MINIMAL is not reliable this
 # early - install.conf is sourced just above and can clear it - so a check placed here
@@ -145,6 +163,26 @@ function normalize_lines() {
   fi
 }
 
+# prune_macos_metadata removes the sidecar files a workspace copied through
+# macOS carries: "._<name>" AppleDouble files and .DS_Store. They are not
+# content the chart or image needs, and in a chart they are worse than noise:
+# Helm treats a ._foo.yaml under templates/ as a template, tries to parse the
+# AppleDouble header as YAML and fails the whole install with a control
+# character error. A workspace on Linux never has them, but a bundle built from
+# a source tree that passed through macOS otherwise cannot render its chart.
+function prune_macos_metadata() {
+  local dir=$1
+  local n=0
+  local f
+  while IFS= read -r -d '' f; do
+    rm -f "${f}"
+    n=$((n + 1))
+  done < <(find "${dir}" -type f \( -name '._*' -o -name '.DS_Store' \) -print0)
+  if [ "${n}" -gt 0 ]; then
+    log "removed ${n} macOS metadata file(s) under ${dir}"
+  fi
+}
+
 # --------------------------------------------------------------- preflight
 
 function preflight() {
@@ -157,7 +195,11 @@ function preflight() {
   # directory it left behind looked like a bundle.
   local tools="curl sha256sum python3"
   local dirs=""
-  if [ "${BUNDLE_MINIMAL}" = "true" ]; then
+  if [ "${BUNDLE_REPACK_ONLY}" = "true" ]; then
+    tools="sha256sum python3"
+    dirs=""
+    log "repack build: installer scripts only; images, charts and binaries are reused"
+  elif [ "${BUNDLE_MINIMAL}" = "true" ]; then
     tools="${tools} docker"
     log "minimal build: go, helm and the component sources are not required"
   else
@@ -181,7 +223,9 @@ function preflight() {
   log "bundle      : ${OUT}"
   log "arch        : ${ARCH}"
   log "image tag   : ${IMAGE_TAG}"
-  if [ "${BUNDLE_MINIMAL}" = "true" ]; then
+  if [ "${BUNDLE_REPACK_ONLY}" = "true" ]; then
+    log "mode        : repack installer scripts only"
+  elif [ "${BUNDLE_MINIMAL}" = "true" ]; then
     log "mode        : minimal, distribution artefacts only"
   else
     log "k0s         : ${K0S_VERSION} (${K0S_IMAGE})"
@@ -254,6 +298,25 @@ function fetch() {
 function pull_with_fallback() {
   local target=$1
   shift
+  # Only reuse an exact upstream reference that is also one of the sources this
+  # call would pull. That covers the Kubernetes, Calico and pause images, whose
+  # tags are the version. Anything under the project's own registry
+  # (${IMAGE_REGISTRY}) is a business or platform image whose target tag can
+  # describe different content between builds; it is rebuilt or pulled again.
+  local candidate
+  local exact=false
+  for candidate in "$@"; do
+    if [ "${candidate}" = "${target}" ]; then
+      exact=true
+      break
+    fi
+  done
+  if [ "${exact}" = "true" ] \
+    && [ "${target#"${IMAGE_REGISTRY}/"}" = "${target}" ] \
+    && [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${target}" 2> /dev/null)" = "linux/${ARCH}" ]; then
+    log "have image ${target} (linux/${ARCH}), not pulling it again"
+    return 0
+  fi
   local source
   for source in "$@"; do
     log "pulling ${source}"
@@ -344,6 +407,7 @@ function build_charts() {
   # with CRLF. YAML survives that; a template that emits a value into a base64
   # field does not — the carriage return lands inside the base64 — so the chart
   # is normalised like everything else that runs on the target.
+  prune_macos_metadata "${OUT}/charts/kubecube-chart"
   normalize_lines "${OUT}/charts/kubecube-chart"
 
   log "packaging the third-party charts (hotplugs)"
@@ -353,6 +417,7 @@ function build_charts() {
   rm -rf "${OUT}/.hotplugs-build"
   cp -a "${WORKSPACE}/hotplugs" "${OUT}/.hotplugs-build"
   rm -rf "${OUT}/.hotplugs-build/.git"
+  prune_macos_metadata "${OUT}/.hotplugs-build"
   normalize_lines "${OUT}/.hotplugs-build"
 
   if (cd "${OUT}/.hotplugs-build" && sh compress.sh > /dev/null 2>&1); then
@@ -361,23 +426,32 @@ function build_charts() {
     warn "compress.sh failed; the warden-init image carries its own copy, so this is not fatal"
   fi
 
-  log "pulling the cilium chart ${CILIUM_VERSION}"
-  rm -rf "${OUT}/charts/cilium" /tmp/cilium-chart
-  mkdir -p /tmp/cilium-chart
-  # The project's Helm repository is the first choice; the OCI artifact on
-  # quay.io is the fallback. quay answers 401 to an anonymous manifest HEAD even
-  # for its public repositories, so OCI cannot be the path an offline build
-  # depends on.
-  if ! helm repo add cilium https://helm.cilium.io/ --force-update > /dev/null 2>&1 \
-    || ! helm pull cilium/cilium --version "${CILIUM_VERSION}" -d /tmp/cilium-chart > /dev/null 2>&1; then
-    warn "the helm repository did not answer; falling back to the OCI artifact"
-    helm pull oci://quay.io/cilium-charts/cilium --version "${CILIUM_VERSION}" -d /tmp/cilium-chart
-  fi
-  tar -xzf /tmp/cilium-chart/cilium-"${CILIUM_VERSION}".tgz -C "${OUT}/charts"
-  [ -f "${OUT}/charts/cilium/Chart.yaml" ] || die "the cilium chart did not unpack"
-  log "cilium chart: $(helm show chart "${OUT}/charts/cilium" | awk '/^version:/ {print $2}')"
+  # A kubeadm bundle installs Calico and never applies Cilium. Pulling the
+  # Cilium chart here was enough to make the whole kubeadm build depend on a
+  # Helm repository it does not use (and this network's Helm repository does
+  # not answer reliably), so a kubeadm bundle stopped before its own artifacts
+  # were ever built.
+  if [ "${KUBERNETES_DISTRO}" = "kubeadm" ]; then
+    log "kubeadm bundle: skipping the cilium chart"
+  else
+    log "pulling the cilium chart ${CILIUM_VERSION}"
+    rm -rf "${OUT}/charts/cilium" /tmp/cilium-chart
+    mkdir -p /tmp/cilium-chart
+    # The project's Helm repository is the first choice; the OCI artifact on
+    # quay.io is the fallback. quay answers 401 to an anonymous manifest HEAD even
+    # for its public repositories, so OCI cannot be the path an offline build
+    # depends on.
+    if ! helm repo add cilium https://helm.cilium.io/ --force-update > /dev/null 2>&1 \
+      || ! helm pull cilium/cilium --version "${CILIUM_VERSION}" -d /tmp/cilium-chart > /dev/null 2>&1; then
+      warn "the helm repository did not answer; falling back to the OCI artifact"
+      helm pull oci://quay.io/cilium-charts/cilium --version "${CILIUM_VERSION}" -d /tmp/cilium-chart
+    fi
+    tar -xzf /tmp/cilium-chart/cilium-"${CILIUM_VERSION}".tgz -C "${OUT}/charts"
+    [ -f "${OUT}/charts/cilium/Chart.yaml" ] || die "the cilium chart did not unpack"
+    log "cilium chart: $(helm show chart "${OUT}/charts/cilium" | awk '/^version:/ {print $2}')"
 
-  cilium_values_write
+    cilium_values_write
+  fi
 }
 
 # cilium_values_write records the values the install will use, inside the bundle.
@@ -488,9 +562,12 @@ function build_platform_images() {
   log "building the platform images (tag ${IMAGE_TAG})"
 
   # alpine is the base of every thin image; pull it once, by a name that works
-  # from this network.
-  docker pull docker.1ms.run/library/alpine:3.18 > /dev/null
-  docker tag docker.1ms.run/library/alpine:3.18 alpine:3.18
+  # from this network, or reuse it when a rerun finds it already local.
+  pull_with_fallback "alpine:3.18" \
+    "docker.1ms.run/library/alpine:3.18" \
+    "docker.m.daocloud.io/library/alpine:3.18" \
+    "hub.rat.dev/library/alpine:3.18" \
+    "alpine:3.18"
 
   go_build "${WORKSPACE}/KubeCube" -o cube ./cmd/cube
   go_build "${WORKSPACE}/KubeCube" -o warden ./cmd/warden
@@ -672,6 +749,36 @@ EOF
   rm -rf "${ctx}"
 }
 
+# kubectl_reusable reports whether the binary at $1 is the kubectl this bundle
+# pins: same version, linux/${ARCH}, and a sha256 that matches either the
+# previous bundle.manifest entry (where it was verified) or the published
+# .sha256 sidecar. A version string alone is not evidence of the bytes.
+function kubectl_reusable() {
+  local bin=$1
+  local version
+  local platform
+  local want
+  local got
+  local rel
+
+  version=$("${bin}" version --client=true --output=yaml 2> /dev/null \
+    | awk '/^[[:space:]]*gitVersion:/ {print $2; exit}')
+  platform=$("${bin}" version --client=true --output=yaml 2> /dev/null \
+    | awk '/^[[:space:]]*platform:/ {print $2; exit}')
+  [ "${version}" = "${KUBECTL_VERSION}" ] || return 1
+  [ "${platform}" = "linux/${ARCH}" ] || return 1
+
+  rel=${bin#"${OUT}/"}
+  want=$(awk -v f="${rel}" '$2 == f {print $1}' "${OUT}/bundle.manifest" 2> /dev/null)
+  if [ -z "${want}" ]; then
+    want=$(curl -sSLf "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl.sha256" 2> /dev/null \
+      | tr -d '[:space:]' | cut -c1-64)
+  fi
+  [ -n "${want}" ] || return 1
+  got=$(sha256sum "${bin}" | cut -d' ' -f1)
+  [ "${want}" = "${got}" ]
+}
+
 # build_kubectl_image is the image the chart's post-install job uses to apply the
 # warden webhook configuration.
 function build_kubectl_image() {
@@ -681,9 +788,12 @@ function build_kubectl_image() {
 
   # Reuse the binary the bundle already carries. Fetching it twice cost twenty
   # minutes on a network where dl.k8s.io serves at about 40KB/s, and the second
-  # copy would be byte for byte the first.
+  # copy would be byte for byte the first. A rerun finds the verified copy in
+  # offline/ even though Main has just removed bin/, so it can reuse that too.
   if [ -x "${OUT}/bin/kubectl" ]; then
     cp -a "${OUT}/bin/kubectl" "${ctx}/kubectl"
+  elif [ -x "${OUT}/offline/kubectl" ] && kubectl_reusable "${OUT}/offline/kubectl"; then
+    cp -a "${OUT}/offline/kubectl" "${ctx}/kubectl"
   else
     fetch "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o "${ctx}/kubectl"
     chmod 0755 "${ctx}/kubectl"
@@ -742,10 +852,10 @@ function build_cloudshell_image() {
 #     `failed to parse platform : "" is an invalid OS component`. buildx fills it
 #     in by itself, the plain builder does not, so it is passed here.
 #
-#   * node-sass v4.14.1 publishes no prebuilt binding for linux/arm64, so npm
-#     compiles it from source there: about four minutes of g++ in node:12.18.0 on
-#     a four-core VM, before webpack starts. This step is slow, and that is the
-#     reason rather than a hang.
+#   * the Dockerfile's builder stage is `node:24-alpine`. The builder has to
+#     stage that exact base under its own name before `docker build`, because
+#     the build host cannot reach docker.io to resolve the FROM line. The rest
+#     of the front end's toolchain comes from the npm registry inside that stage.
 #
 # The source has to be in the workspace. Without it this skips, warns, and leaves
 # the feature off, so a bundle built from a workspace that has no kubecube-front
@@ -758,14 +868,25 @@ function build_frontend_image() {
     return 0
   fi
 
-  log "building the frontend image (node ${NODE_VERSION}, nginx ${NGINX_VERSION}, ${ARCH})"
+  log "building the frontend image (node ${NODE_VERSION}-alpine, nginx ${NGINX_VERSION}, ${ARCH})"
 
-  # docker.io is not reachable from this network; the mirror is, so both bases are
-  # pulled from it and then tagged under the names the Dockerfile asks for.
-  docker pull "docker.1ms.run/library/node:${NODE_VERSION}" > /dev/null
-  docker tag "docker.1ms.run/library/node:${NODE_VERSION}" "node:${NODE_VERSION}"
-  docker pull "docker.1ms.run/library/nginx:${NGINX_VERSION}" > /dev/null
-  docker tag "docker.1ms.run/library/nginx:${NGINX_VERSION}" "nginx:${NGINX_VERSION}"
+  # docker.io is not reachable from this network; the mirrors are, so both bases
+  # are pulled from them and then tagged under the names the Dockerfile asks
+  # for. Try more than one mirror: one of them answering is not the same as one
+  # of them carrying a particular tag, and a failed base pull must not leave a
+  # bundle that silently loses its console.
+  pull_with_fallback "node:${NODE_VERSION}-alpine" \
+    "docker.1ms.run/library/node:${NODE_VERSION}-alpine" \
+    "docker.m.daocloud.io/library/node:${NODE_VERSION}-alpine" \
+    "hub.rat.dev/library/node:${NODE_VERSION}-alpine" \
+    "docker.io/library/node:${NODE_VERSION}-alpine" \
+    "node:${NODE_VERSION}-alpine"
+  pull_with_fallback "nginx:${NGINX_VERSION}" \
+    "docker.1ms.run/library/nginx:${NGINX_VERSION}" \
+    "docker.m.daocloud.io/library/nginx:${NGINX_VERSION}" \
+    "hub.rat.dev/library/nginx:${NGINX_VERSION}" \
+    "docker.io/library/nginx:${NGINX_VERSION}" \
+    "nginx:${NGINX_VERSION}"
 
   if docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/frontend:$(tag_for frontend)" \
     --build-arg "BUILDPLATFORM=linux/${ARCH}" \
@@ -983,18 +1104,20 @@ function save_images() {
   done
 
   local k0s_images=()
-  local image
-  while read -r image; do
-    [ -n "${image}" ] || continue
-    k0s_images+=("${image}")
-  done < <(k0s_component_images)
-  k0s_images+=("registry.k8s.io/pause:3.8")
-
   local cilium_image_list=()
-  while read -r image; do
-    [ -n "${image}" ] || continue
-    cilium_image_list+=("${image}")
-  done < <(cilium_images)
+  if [ "${KUBERNETES_DISTRO}" != "kubeadm" ]; then
+    local image
+    while read -r image; do
+      [ -n "${image}" ] || continue
+      k0s_images+=("${image}")
+    done < <(k0s_component_images)
+    k0s_images+=("registry.k8s.io/pause:3.8")
+
+    while read -r image; do
+      [ -n "${image}" ] || continue
+      cilium_image_list+=("${image}")
+    done < <(cilium_images)
+  fi
 
   save_archive "${OUT}/images/platform.tar" "${platform_images[@]}"
   if [ "${AGENTENV_ENABLE}" = "true" ]; then
@@ -1029,8 +1152,10 @@ function save_images() {
       save_archive "${OUT}/images/agentenv.tar" "${existing_agentenv_images[@]}"
     fi
   fi
-  save_archive "${OUT}/images/k0s-components.tar" "${k0s_images[@]}"
-  save_archive "${OUT}/images/cilium.tar" "${cilium_image_list[@]}"
+  if [ "${KUBERNETES_DISTRO}" != "kubeadm" ]; then
+    save_archive "${OUT}/images/k0s-components.tar" "${k0s_images[@]}"
+    save_archive "${OUT}/images/cilium.tar" "${cilium_image_list[@]}"
+  fi
 
   log "images saved:"
   ls -la "${OUT}/images"
@@ -1047,8 +1172,13 @@ function build_binaries() {
   tar -xzf "${tmp}/helm.tgz" -C "${tmp}"
   install -m 0755 "${tmp}/linux-${ARCH}/helm" "${OUT}/bin/helm"
 
-  fetch "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o "${OUT}/bin/kubectl"
-  chmod 0755 "${OUT}/bin/kubectl"
+  if [ -x "${OUT}/offline/kubectl" ] && kubectl_reusable "${OUT}/offline/kubectl"; then
+    install -m 0755 "${OUT}/offline/kubectl" "${OUT}/bin/kubectl"
+    log "reusing the sha256-verified offline kubectl ${KUBECTL_VERSION}"
+  else
+    fetch "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o "${OUT}/bin/kubectl"
+    chmod 0755 "${OUT}/bin/kubectl"
+  fi
 
   rm -rf "${tmp}"
   "${OUT}/bin/helm" version --short
@@ -1134,6 +1264,14 @@ EOF
   if [ "${KUBERNETES_DISTRO}" = "kubeadm" ]; then
     cat >> "${OUT}/manifests/install.conf" << EOF
 CNI="calico"
+
+# The offline kubeadm package carries containerd, runc and their dependencies,
+# not a docker binary; and from Kubernetes 1.24 the docker path also needs
+# cri-dockerd, which the package does not carry. Selecting containerd here is
+# what makes a full kubeadm bundle install the same runtime its minimal bundle
+# already did. Leaving the repository default (docker) asked the target for a
+# tarball that was never in the bundle.
+CONTAINER_RUNTIME="containerd"
 EOF
   fi
 
@@ -1168,6 +1306,140 @@ EOF
     | sort \
     | xargs -I{} sha256sum {} > bundle.manifest)
   log "bundle.manifest: $(wc -l < "${OUT}/bundle.manifest") files"
+}
+
+# last_conf_value returns the last assignment of KEY in a config file, with
+# surrounding double quotes removed. The installer configs append overrides, so
+# the last assignment is the one the target sources.
+function last_conf_value() {
+  local file=$1
+  local key=$2
+  awk -v k="${key}" '
+    index($0, k "=") == 1 {
+      value = substr($0, length(k) + 2)
+      if (value ~ /^".*"$/) value = substr(value, 2, length(value) - 2)
+      last = value
+    }
+    END { if (last != "") print last }
+  ' "${file}"
+}
+
+function check_repack_value() {
+  local file=$1
+  local key=$2
+  local expected=$3
+  local got
+  got=$(last_conf_value "${file}" "${key}")
+  if [ "${got}" != "${expected}" ]; then
+    die "repack mismatch in ${file#"${OUT}/"}: ${key} is '${got:-unknown}', this build expects '${expected}'; refusing to change installer scripts over different artifacts or a customized bundle"
+  fi
+}
+
+# repack_installer_only replaces the installer scripts that travel in the
+# bundle without rebuilding any image, chart or binary. It is only for changes
+# to the installer scripts: the existing bundle has to verify, its artifact
+# settings have to match this build, and its config has to be the unmodified
+# distribution one.
+function repack_installer_only() {
+  log "repacking installer scripts into ${OUT}; images, charts and binaries are reused"
+  [ -f "${OUT}/bundle.manifest" ] \
+    || die "repack mode needs an existing bundle.manifest under ${OUT}"
+  if ! (cd "${OUT}" && sha256sum -c bundle.manifest --quiet); then
+    die "the existing bundle does not verify against its bundle.manifest; refusing to repack over a changed or incomplete bundle"
+  fi
+
+  local expected_runtime="${CONTAINER_RUNTIME}"
+  if [ "${KUBERNETES_DISTRO}" = "kubeadm" ] || [ "${BUNDLE_MINIMAL}" = "true" ]; then
+    expected_runtime="containerd"
+  fi
+  local expected_pivot="${INSTALL_KUBECUBE_PIVOT}"
+  if [ "${BUNDLE_MINIMAL}" = "true" ]; then
+    expected_pivot="false"
+  fi
+
+  local env="${OUT}/bundle.env"
+  check_repack_value "${env}" KUBECUBE_IMAGE_TAG "${IMAGE_TAG}"
+  check_repack_value "${env}" KUBECUBE_IMAGE_REGISTRY "${IMAGE_REGISTRY}"
+  check_repack_value "${env}" KUBECUBE_IMAGE_PROJECT "${IMAGE_PROJECT}"
+  check_repack_value "${env}" KUBECUBE_WARDEN_INIT_TAG "$(tag_for warden-init)"
+  check_repack_value "${env}" KUBECUBE_AUDIT_TAG "$(tag_for audit)"
+  check_repack_value "${env}" KUBECUBE_WEBCONSOLE_TAG "$(tag_for webconsole)"
+  check_repack_value "${env}" KUBECUBE_WARDEN_DEPENDENCE_TAG "$(tag_for warden-dependence)"
+  check_repack_value "${env}" KUBECUBE_INGRESS_CONTROLLER_TAG "$(tag_for ingress-nginx-controller)"
+  check_repack_value "${env}" KUBECUBE_INGRESS_CERTGEN_TAG "$(tag_for ingress-nginx-kube-webhook-certgen)"
+  check_repack_value "${env}" KUBECUBE_LOCAL_PATH_PROVISIONER_TAG "$(tag_for rancher-local-path-provisioner)"
+  check_repack_value "${env}" KUBECUBE_LOCAL_PATH_CONFIGMAP_TAG "$(tag_for busybox)"
+  check_repack_value "${env}" KUBECUBE_CFSSL_TAG "$(tag_for cfssl)"
+  check_repack_value "${env}" KUBECUBE_BITNAMI_KUBECTL_TAG "$(tag_for bitnami-kubectl)"
+  check_repack_value "${env}" KUBECUBE_METRICS_SERVER_IMAGE "$(metrics_server_image)"
+  check_repack_value "${env}" KUBECUBE_CLOUDSHELL_TAG "$(tag_for cloudshell)"
+  check_repack_value "${env}" KUBECUBE_FRONTEND_TAG "$(tag_for frontend)"
+  check_repack_value "${env}" KUBECUBE_AGENTENV_TAG "$(tag_for agentenv)"
+  check_repack_value "${env}" KUBECUBE_VERSION "${KUBECUBE_VERSION}"
+  check_repack_value "${env}" K0S_VERSION "${K0S_VERSION}"
+  check_repack_value "${env}" CILIUM_VERSION "${CILIUM_VERSION}"
+  check_repack_value "${env}" CNI "${CNI}"
+  check_repack_value "${env}" ARCH "${ARCH}"
+
+  local conf="${OUT}/manifests/install.conf"
+  check_repack_value "${conf}" KUBERNETES_DISTRO "${KUBERNETES_DISTRO}"
+  check_repack_value "${conf}" KUBERNETES_VERSION "${KUBERNETES_VERSION}"
+  check_repack_value "${conf}" CNI "${CNI}"
+  check_repack_value "${conf}" KUBECUBE_IMAGE_TAG "${IMAGE_TAG}"
+  check_repack_value "${conf}" KUBECUBE_IMAGE_REGISTRY "${IMAGE_REGISTRY}"
+  check_repack_value "${conf}" KUBECUBE_IMAGE_PROJECT "${IMAGE_PROJECT}"
+  check_repack_value "${conf}" OFFLINE "true"
+  check_repack_value "${conf}" OFFLINE_INSTALL "true"
+  check_repack_value "${conf}" OFFLINE_BUNDLE_DIR "${OUT}"
+  check_repack_value "${conf}" OFFLINE_PKG_PATH "${OUT}/offline"
+  check_repack_value "${conf}" CONTAINER_RUNTIME "${expected_runtime}"
+  check_repack_value "${conf}" CLOUDSHELL_ENABLE "${CLOUDSHELL_ENABLE}"
+  check_repack_value "${conf}" FRONTEND_ENABLE "${FRONTEND_ENABLE}"
+  check_repack_value "${conf}" AGENTENV_ENABLE "${AGENTENV_ENABLE}"
+  check_repack_value "${conf}" INGRESS_CONTROLLER_ENABLE "false"
+  check_repack_value "${conf}" INSTALL_KUBECUBE_PIVOT "${expected_pivot}"
+  check_repack_value "${conf}" NODE_MODE "${NODE_MODE}"
+  check_repack_value "${conf}" MASTER_IP "${MASTER_IP}"
+  check_repack_value "${conf}" ACCESS_PASSWORD "${ACCESS_PASSWORD}"
+  check_repack_value "${conf}" ACCESS_PRIVATE_KEY_PATH "${ACCESS_PRIVATE_KEY_PATH}"
+
+  if [ "${BUNDLE_MINIMAL}" != "true" ] && [ ! -s "${OUT}/images/platform.tar" ]; then
+    die "repack mode is reusing a full bundle but images/platform.tar is missing; run a full build"
+  fi
+  if [ "${KUBERNETES_DISTRO}" = "kubeadm" ]; then
+    local missing=""
+    local f
+    for f in offline/offline_images.tar offline/kubeadm offline/kubelet offline/kubectl \
+      manifests/cni/calico/v${KUBERNETES_VERSION}/calico.yaml; do
+      [ -s "${OUT}/${f}" ] || missing="${missing} ${f}"
+    done
+    if [ -n "${missing}" ]; then
+      die "the existing kubeadm package is incomplete; missing or empty:${missing}; run a full build"
+    fi
+  fi
+
+  local f
+  for f in "${INSTALLER_BUNDLE_SCRIPT_FILES[@]}"; do
+    [ -f "${INSTALLER_DIR}/${f}" ] || die "installer source ${INSTALLER_DIR}/${f} is missing"
+  done
+  for f in "${INSTALLER_BUNDLE_SCRIPT_FILES[@]}"; do
+    rm -f "${OUT}/manifests/${f}"
+    cp -a "${INSTALLER_DIR}/${f}" "${OUT}/manifests/${f}"
+    case "${f}" in
+      *.sh)
+        bash -n "${OUT}/manifests/${f}" || die "syntax check failed for ${OUT}/manifests/${f}"
+        ;;
+    esac
+  done
+  cp -a "${INSTALLER_DIR}/entry.sh" "${OUT}/entry.sh"
+  bash -n "${OUT}/entry.sh" || die "syntax check failed for ${OUT}/entry.sh"
+
+  write_bundle_files
+  if ! (cd "${OUT}" && sha256sum -c bundle.manifest --quiet); then
+    die "the repacked bundle does not verify against its new bundle.manifest"
+  fi
+  log "bundle repacked: ${OUT}"
+  log "size: $(du -sh "${OUT}" | awk '{print $1}')"
 }
 
 # ------------------------------------------------------------------- main
@@ -1300,11 +1572,13 @@ function build_kubeadm_offline() {
   # runc, so it downloaded neither — the bundle shipped without runc and dpkg on
   # the target refused to configure containerd at all. conntrack is here because
   # kubeadm refuses to run without the binary, and libnetfilter-conntrack3 is its
-  # library, which the same reasoning would otherwise leave behind.
-  (cd "${dir}" && apt-get download containerd runc conntrack libnetfilter-conntrack3 > /dev/null 2>&1) \
-    || die "could not download the runtime and conntrack packages"
+  # library, which the same reasoning would otherwise leave behind. sshpass is
+  # what a node joins a password-authenticated master with; a blank target has
+  # neither it nor a way to fetch it once the offline install starts.
+  (cd "${dir}" && apt-get download containerd runc conntrack libnetfilter-conntrack3 sshpass > /dev/null 2>&1) \
+    || die "could not download the runtime, conntrack and sshpass packages"
   local pkg
-  for pkg in containerd runc conntrack libnetfilter-conntrack3; do
+  for pkg in containerd runc conntrack libnetfilter-conntrack3 sshpass; do
     ls "${dir}"/"${pkg}"_*.deb > /dev/null 2>&1 || die "no ${pkg} package landed in ${dir}"
   done
 
@@ -1412,6 +1686,22 @@ function build_kubeadm_offline() {
 function Main() {
   preflight
 
+  if [ "${BUNDLE_REPACK_ONLY}" = "true" ]; then
+    if [ "${PUSH_IMAGES}" = "true" ]; then
+      die "BUNDLE_REPACK_ONLY reuses existing images and cannot push; set PUSH_IMAGES=false"
+    fi
+    repack_installer_only
+    return 0
+  fi
+
+  # The cloudshell base image comes from the project's registry, so the build
+  # needs to be logged in before docker pulls it. Logging in only at the push
+  # step was too late: with push enabled the build failed earlier, while
+  # pulling the base, on a registry it had not authenticated to yet.
+  if [ "${PUSH_IMAGES}" = "true" ]; then
+    login_registry
+  fi
+
   # offline/ is deliberately kept. It holds the three Kubernetes binaries, the
   # largest downloads in a kubeadm bundle, and fetch skips a file that is already
   # there. Wiping the whole bundle made every retry re-download 200MB, which is
@@ -1424,8 +1714,7 @@ function Main() {
   # the installer scripts travel in the bundle: the target machine has no copy.
   # The build and ops tools travel too, so the bundle can rebuild itself and be
   # returned to a blank host without the repository.
-  for f in entry.sh install.sh install_k8s.sh install_k0s.sh install_kubecube.sh install_member.sh utils.sh cleanup.sh \
-    cleanup-blank.sh prepare-build-host.sh build-offline-bundle.sh normalize-image-tar.py; do
+  for f in "${INSTALLER_BUNDLE_SCRIPT_FILES[@]}"; do
     if [ -f "${INSTALLER_DIR}/${f}" ]; then
       cp -a "${INSTALLER_DIR}/${f}" "${OUT}/manifests/"
     else
@@ -1456,11 +1745,19 @@ function Main() {
   # platform images are the same images under the same tag as the k0s bundle's,
   # so a member install takes them from there.
   if [ "${BUNDLE_MINIMAL}" != "true" ]; then
-    build_k0s
+    # Only the k0s path owns the k0s binary, the Cilium chart/images and k0s'
+    # component images. A full kubeadm bundle needs the platform chart and
+    # images instead: building k0s-only artifacts there made a kubeadm build
+    # fail on downloads its install never uses.
+    if [ "${KUBERNETES_DISTRO}" != "kubeadm" ]; then
+      build_k0s
+    fi
     build_charts
     build_platform_images
-    build_cilium_images
-    build_k0s_component_images
+    if [ "${KUBERNETES_DISTRO}" != "kubeadm" ]; then
+      build_cilium_images
+      build_k0s_component_images
+    fi
   fi
   build_binaries
   if [ "${KUBERNETES_DISTRO}" = "kubeadm" ]; then

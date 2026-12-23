@@ -45,11 +45,11 @@ function install_helm() {
   fi
 
   local arch
-  arch=$(case "$(uname -m)" in
-    x86_64) echo amd64 ;;
-    aarch64 | arm64) echo arm64 ;;
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
     *) die "unsupported architecture: $(uname -m)" ;;
-  esac)
+  esac
 
   log "installing helm ${HELM_VERSION}"
   local tmp

@@ -244,17 +244,48 @@ EOF
   systemctl daemon-reload && systemctl restart docker && sleep 4
 }
 
+# install_missing_offline_packages installs bundle packages that are not yet
+# installed. The same set carries containerd/runc, conntrack (kubeadm and
+# kube-proxy need it) and sshpass (password-authenticated node join). A host
+# that already had containerd — for example from an earlier Docker install —
+# still needs the join tools; the ctr early return used to skip the whole set.
+function install_missing_offline_packages() {
+  local missing=()
+  local deb
+  local pkg
+
+  for deb in "${OFFLINE_PKG_PATH}"/*.deb; do
+    [ -f "${deb}" ] || continue
+    pkg=$(dpkg-deb -f "${deb}" Package 2> /dev/null) || continue
+    if ! dpkg -s "${pkg}" 2> /dev/null | grep -q '^Status: install ok installed$'; then
+      missing+=("${deb}")
+    fi
+  done
+
+  if [ "${#missing[@]}" -eq 0 ]; then
+    return 0
+  fi
+
+  clog info "installing packages from the offline set that were not installed yet"
+  if ! dpkg -i "${missing[@]}"; then
+    clog error "installing the missing offline packages failed"
+    exit 1
+  fi
+}
+
 function containerd_installed(){
   CONTAINERD_VERSION=1.5.5
-  # if docker exist, then exit
   if command -v docker >/dev/null 2>&1; then
-    clog info 'exists docker, please remove docker, or update CONTAINER_RUNTIME value as docker in install.conf `'
-    return
+    clog warn 'docker is installed; leaving it in place and continuing with containerd as the runtime selected by install.conf'
+  else
+    systemctl disable docker --now || true
   fi
-  systemctl disable docker --now || true
 
   if command -v ctr >/dev/null 2>&1; then
     clog info 'exists containerd'
+    if [[ "$OFFLINE_INSTALL" == "true" ]]; then
+      install_missing_offline_packages
+    fi
     return
   fi
 
@@ -599,14 +630,32 @@ function images_download() {
         # first: docker save writes an archive whose OCI index names platforms
         # the archive does not carry, and containerd follows that index and
         # fails with "content digest ...: not found".
-        ctr -n k8s.io images import "${OFFLINE_PKG_PATH}/offline_images.tar"
+        ctr -n k8s.io images import "${OFFLINE_PKG_PATH}/offline_images.tar" \
+          || { clog error "importing the kubeadm image archive failed"; exit 1; }
+        # A full bundle carries the platform images in images/platform.tar.
+        # k0s imports every archive under images/; this path used to import only
+        # the cluster archive, so a full kubeadm install started its pods against
+        # a registry a blank target cannot reach. The platform is installed only
+        # from a pivot, so a joining worker does not need to spend time importing
+        # images it will never run.
+        if [[ "${INSTALL_KUBECUBE_PIVOT}" == "true" && -f "${OFFLINE_BUNDLE_DIR}/images/platform.tar" ]]; then
+          ctr -n k8s.io images import "${OFFLINE_BUNDLE_DIR}/images/platform.tar" \
+            || { clog error "importing the platform image archive failed"; exit 1; }
+        fi
         if [[ -f "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar" ]]; then
-          ctr -n k8s.io images import "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar"
+          ctr -n k8s.io images import "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar" \
+            || { clog error "importing the agentenv image archive failed"; exit 1; }
         fi
       else
-        docker load < ${OFFLINE_PKG_PATH}/offline_images.tar
+        docker load < "${OFFLINE_PKG_PATH}/offline_images.tar" \
+          || { clog error "loading the kubeadm image archive failed"; exit 1; }
+        if [[ "${INSTALL_KUBECUBE_PIVOT}" == "true" && -f "${OFFLINE_BUNDLE_DIR}/images/platform.tar" ]]; then
+          docker load < "${OFFLINE_BUNDLE_DIR}/images/platform.tar" \
+            || { clog error "loading the platform image archive failed"; exit 1; }
+        fi
         if [[ -f "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar" ]]; then
-          docker load < "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar"
+          docker load < "${OFFLINE_BUNDLE_DIR}/images/agentenv.tar" \
+            || { clog error "loading the agentenv image archive failed"; exit 1; }
         fi
       fi
   else
@@ -711,7 +760,10 @@ EOF
   echo "1" > /proc/sys/net/ipv4/ip_forward
 
   clog info "enable kubelet service"
-  systemctl enable --now kubelet
+  # Only enable here. kubeadm init/join writes /var/lib/kubelet/config.yaml,
+  # and a kubelet started before that exists exits with "failed to load kubelet
+  # config file" and, under set -e, aborts the install before kubeadm runs.
+  systemctl enable kubelet
 }
 
 function make_cluster_configuration (){
@@ -784,15 +836,31 @@ EOF
 
 # k8s_calico_pod_cidr makes Calico's IP pool the pod CIDR kubeadm was told.
 #
+# cni_manifest_path resolves the staged CNI manifest. Every curated Calico
+# directory in this repository names it calico.yaml, and the kubeadm builder
+# stages later versions under the same name. Looking for a YAML file in the
+# directory keeps a curated release that names it differently installable,
+# instead of assuming calico.yaml.
+function cni_manifest_path() {
+  local dir="/etc/kubecube/manifests/cni/${CNI}/${RELEASE}"
+  local manifest
+
+  [ -d "${dir}" ] || return 1
+  manifest=$(find "${dir}" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) -print \
+    | sort | head -n 1)
+  [ -n "${manifest}" ] || return 1
+  printf '%s\n' "${manifest}"
+}
+
 # Calico ships its pool commented out and falls back to 192.168.0.0/16, so on a
 # host whose own network is inside that range the pool overlaps it. The two lines
 # are uncommented and set in the staged manifest, and the result is checked rather
 # than assumed: a calico release that renames them fails the install instead of
 # silently picking a pool that collides with the node's addresses.
 function k8s_calico_pod_cidr() {
-  local manifest="/etc/kubecube/manifests/cni/${CNI}/${RELEASE}"
+  local manifest
   [ "${CNI}" = "calico" ] || return 0
-  [ -f "${manifest}" ] || return 0
+  manifest=$(cni_manifest_path) || return 0
 
   sed -i -E \
     -e "s|^([[:space:]]*)# - name: CALICO_IPV4POOL_CIDR|\1- name: CALICO_IPV4POOL_CIDR|" \
@@ -812,19 +880,177 @@ function k8s_calico_pod_cidr() {
   clog info "calico pod pool set to ${POD_CIDR}"
 }
 
+# stage_kubeconfig installs a kubeconfig at DEST without clobbering an existing
+# one: create it 0600 when absent; leave an identical regular file untouched;
+# refuse a different file, a symlink or a non-regular entry and keep it intact.
+function stage_kubeconfig() {
+  local source=$1
+  local dest=$2
+
+  if [ ! -f "${source}" ]; then
+    clog error "kubeconfig source ${source} does not exist"
+    return 1
+  fi
+
+  if [ -L "${dest}" ]; then
+    clog error "${dest} is a symlink; keeping it unchanged and refusing to replace it with ${source}. Move it aside before retrying"
+    return 1
+  fi
+
+  if [ ! -e "${dest}" ]; then
+    install -m 0600 "${source}" "${dest}"
+    return 0
+  fi
+
+  if [ ! -f "${dest}" ]; then
+    clog error "${dest} exists but is not a regular file; keeping it unchanged and refusing to replace it with ${source}"
+    return 1
+  fi
+
+  if cmp -s "${source}" "${dest}"; then
+    clog info "keeping existing ${dest}; it already matches ${source}"
+    return 0
+  fi
+
+  clog error "${dest} differs from ${source}; keeping the existing file unchanged. Move it aside before retrying so the installer can stage its own kubeconfig"
+  return 1
+}
+
+# check_existing_control_plane verifies that an existing admin.conf belongs to
+# this host and matches this installer's configuration before a retry skips
+# kubeadm init. It takes the kubeconfig and manifests directory as arguments so
+# the checks can be exercised with temporary files.
+function check_existing_control_plane() {
+  local admin_conf=$1
+  local manifests_dir=$2
+  local host_name
+  local expected_endpoint
+  local expected_server
+  local expected_version
+  local admin_server
+  local node_name
+  local node_ip
+  local node_version
+  local cm_config
+  local cm_version
+  local cm_endpoint
+  local cm_pod_cidr
+  local cm_service_cidr
+
+  host_name=$(hostname | tr '[:upper:]' '[:lower:]')
+  expected_endpoint="${CONTROL_PLANE_ENDPOINT:-${IPADDR}}"
+  case "${expected_endpoint}" in
+    *:*) ;;
+    *) expected_endpoint="${expected_endpoint}:6443" ;;
+  esac
+  expected_server="https://${expected_endpoint}"
+  expected_version="v${KUBERNETES_VERSION}"
+
+  admin_server=$(awk '/^[[:space:]]*server:/ {print $2; exit}' "${admin_conf}")
+  if [ "${admin_server}" != "${expected_server}" ]; then
+    clog error "existing admin.conf points at ${admin_server:-unknown}, expected ${expected_server}; refusing to take over another cluster's control plane"
+    return 1
+  fi
+
+  if [ ! -f "${manifests_dir}/kube-apiserver.yaml" ]; then
+    clog error "admin.conf exists but ${manifests_dir}/kube-apiserver.yaml does not; refusing to treat a remote or partial cluster as this host's control plane"
+    return 1
+  fi
+
+  node_name=$(kubectl --kubeconfig="${admin_conf}" get node "${host_name}" -o jsonpath='{.metadata.name}' 2> /dev/null)
+  if [ "${node_name}" != "${host_name}" ]; then
+    clog error "the existing API has no node named ${host_name}; refusing to reuse another cluster"
+    return 1
+  fi
+
+  node_ip=$(kubectl --kubeconfig="${admin_conf}" get node "${host_name}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2> /dev/null)
+  if [ "${node_ip}" != "${IPADDR}" ]; then
+    clog error "node ${host_name} reports InternalIP ${node_ip:-unknown}, expected ${IPADDR}; refusing to reuse a control plane for another address"
+    return 1
+  fi
+
+  node_version=$(kubectl --kubeconfig="${admin_conf}" get node "${host_name}" -o jsonpath='{.status.nodeInfo.kubeletVersion}' 2> /dev/null)
+  if [ "${node_version}" != "${expected_version}" ]; then
+    clog error "node ${host_name} reports kubelet ${node_version:-unknown}, expected ${expected_version}; refusing to mix Kubernetes versions"
+    return 1
+  fi
+
+  cm_config=$(kubectl --kubeconfig="${admin_conf}" -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' 2> /dev/null)
+  if [ -z "${cm_config}" ]; then
+    clog error "the existing cluster has no kubeadm-config ClusterConfiguration; refusing to guess the configuration"
+    return 1
+  fi
+
+  cm_version=$(printf '%s\n' "${cm_config}" | awk '$1 == "kubernetesVersion:" {print $2; exit}')
+  if [ "${cm_version}" != "${expected_version}" ] && [ "${cm_version}" != "${KUBERNETES_VERSION}" ]; then
+    clog error "kubeadm-config kubernetesVersion is ${cm_version:-unknown}, expected ${expected_version}; refusing to mix cluster installations"
+    return 1
+  fi
+
+  cm_endpoint=$(printf '%s\n' "${cm_config}" | awk '$1 == "controlPlaneEndpoint:" {print $2; exit}')
+  if [ "${cm_endpoint}" != "${expected_endpoint}" ]; then
+    clog error "kubeadm-config controlPlaneEndpoint is ${cm_endpoint:-unknown}, expected ${expected_endpoint}; refusing to reuse a different control plane"
+    return 1
+  fi
+
+  cm_pod_cidr=$(printf '%s\n' "${cm_config}" | awk '$1 == "podSubnet:" {print $2; exit}')
+  cm_service_cidr=$(printf '%s\n' "${cm_config}" | awk '$1 == "serviceSubnet:" {print $2; exit}')
+  if [ "${cm_pod_cidr}" != "${POD_CIDR}" ] || [ "${cm_service_cidr}" != "${SERVICE_CIDR}" ]; then
+    clog error "kubeadm-config networks are pod ${cm_pod_cidr:-unknown}/service ${cm_service_cidr:-unknown}, expected ${POD_CIDR}/${SERVICE_CIDR}; refusing to reuse a cluster with different networks"
+    return 1
+  fi
+
+  clog info "existing control plane matches host ${host_name}, address ${IPADDR}, endpoint ${expected_endpoint}, version ${expected_version} and cluster networks"
+  return 0
+}
+
 function Install_Kubernetes_Master (){
   clog info "init kubernetes, version: ${KUBERNETES_VERSION}"
-  mv /etc/cube/kubeadm/init.config /etc/cube/kubeadm/old.config
-  kubeadm config migrate --old-config /etc/cube/kubeadm/old.config --new-config /etc/cube/kubeadm/init.config
-  if [ ${NODE_MODE} = "master" ];then
-    kubeadm init --config=/etc/cube/kubeadm/init.config
-  elif [ ${NODE_MODE} = "control-plane-master" ];then
-    kubeadm init --config=/etc/cube/kubeadm/init.config --upload-certs
+
+  # Retrying an entry after a failure must not run kubeadm init again: kubeadm
+  # refuses an existing control plane. admin.conf alone is not evidence that the
+  # API is this host's control plane; wait for it to answer, then verify node
+  # identity, address, version and the kubeadm configuration. Any mismatch or an
+  # API that never answers stops the install instead of initializing over it.
+  local existing=false
+  local reachable=false
+  local tries=0
+  if [ -f /etc/kubernetes/admin.conf ]; then
+    while [ "${tries}" -lt 30 ]; do
+      if kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes > /dev/null 2>&1; then
+        reachable=true
+        break
+      fi
+      sleep 2
+      tries=$((tries + 1))
+    done
+    if [ "${reachable}" != "true" ]; then
+      clog error "admin.conf exists but the API server at $(awk '/^[[:space:]]*server:/ {print $2; exit}' /etc/kubernetes/admin.conf) is not answering after 60 seconds; refusing to run kubeadm init again"
+      exit 1
+    fi
+    if ! check_existing_control_plane /etc/kubernetes/admin.conf /etc/kubernetes/manifests; then
+      exit 1
+    fi
+    existing=true
+  elif [ -f /etc/kubernetes/manifests/kube-apiserver.yaml ]; then
+    clog error "control plane manifests exist under /etc/kubernetes/manifests but there is no admin.conf; refusing to initialize over a partial or foreign installation"
+    exit 1
+  fi
+
+  if [ "${existing}" = "true" ]; then
+    clog warn "this host's control plane is already initialized and matches; skipping kubeadm init"
+  else
+    mv /etc/cube/kubeadm/init.config /etc/cube/kubeadm/old.config
+    kubeadm config migrate --old-config /etc/cube/kubeadm/old.config --new-config /etc/cube/kubeadm/init.config
+    if [ ${NODE_MODE} = "master" ];then
+      kubeadm init --config=/etc/cube/kubeadm/init.config
+    elif [ ${NODE_MODE} = "control-plane-master" ];then
+      kubeadm init --config=/etc/cube/kubeadm/init.config --upload-certs
+    fi
   fi
 
   mkdir -p ${HOME}/.kube
-  cp -i /etc/kubernetes/admin.conf ${HOME}/.kube/config
-  chown "$(id -u):$(id -g)" "${HOME}/.kube/config"
+  stage_kubeconfig /etc/kubernetes/admin.conf "${HOME}/.kube/config"
 
   clog debug "installing cni ${CNI}"
   # Two sources feed this path. The repository curates calico manifests up to 1.26
@@ -832,12 +1058,13 @@ function Install_Kubernetes_Master (){
   # time, from the version `images/k8s/v<version>/images.list` names. Whichever built
   # this bundle, the manifest has to be here — and saying so is better than letting
   # kubectl report a path it cannot open.
-  if [ ! -f "/etc/kubecube/manifests/cni/${CNI}/${RELEASE}" ]; then
-    clog error "no ${CNI} manifest for ${RELEASE} at /etc/kubecube/manifests/cni/${CNI}/${RELEASE}: the repository curates them up to 1.26 and later versions come from the upstream manifest the builder fetches, so this bundle was built without one"
+  local manifest
+  if ! manifest=$(cni_manifest_path); then
+    clog error "no ${CNI} manifest for ${RELEASE} under /etc/kubecube/manifests/cni/${CNI}/${RELEASE}: the repository curates them up to 1.26 and later versions come from the upstream manifest the builder fetches, so this bundle was built without one"
     exit 1
   fi
   k8s_calico_pod_cidr
-  kubectl apply -f /etc/kubecube/manifests/cni/${CNI}/${RELEASE} > /dev/null
+  kubectl apply -f "${manifest}" > /dev/null
 
   sleep 7 >/dev/null
   clog debug "inspect node"
@@ -859,10 +1086,14 @@ function Install_Kubernetes_Node (){
 
   if [ ! -z ${ACCESS_PASSWORD} ]; then
     clog info "access master node use password"
-    TOKEN=$(sshpass -p ${ACCESS_PASSWORD} ssh -p ${SSH_PORT} ${SSH_USER}@${MASTER_IP} "kubeadm token create --ttl=10m")
-    Hash=$(sshpass -p ${ACCESS_PASSWORD} ssh -p ${SSH_PORT} ${SSH_USER}@${MASTER_IP} "openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outform der 2>/dev/null | openssl dgst -sha256 -hex | sed 's/^.* //'")
+    # A blank worker has no known_hosts entry for the master, so every one of
+    # these calls needs an explicit host-key policy: without it ssh asks
+    # "Are you sure you want to continue connecting?" on stdin, and sshpass
+    # hands that prompt the password, leaving the node join waiting forever.
+    TOKEN=$(sshpass -p "${ACCESS_PASSWORD}" ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p ${SSH_PORT} ${SSH_USER}@${MASTER_IP} "kubeadm token create --ttl=10m")
+    Hash=$(sshpass -p "${ACCESS_PASSWORD}" ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p ${SSH_PORT} ${SSH_USER}@${MASTER_IP} "openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outform der 2>/dev/null | openssl dgst -sha256 -hex | sed 's/^.* //'")
     if [ ! -z ${CONTROL_PLANE_ENDPOINT} ]; then
-        CertificateKey=$(sshpass -p ${ACCESS_PASSWORD} ssh -p ${SSH_PORT} ${SSH_USER}@${MASTER_IP} "kubeadm init phase upload-certs --upload-certs | awk 'END {print}'")
+        CertificateKey=$(sshpass -p "${ACCESS_PASSWORD}" ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p ${SSH_PORT} ${SSH_USER}@${MASTER_IP} "kubeadm init phase upload-certs --upload-certs | awk 'END {print}'")
     fi
   elif [ ! -z ${ACCESS_PRIVATE_KEY_PATH} ]; then
     clog info "access master node use private key"
@@ -881,19 +1112,17 @@ function Install_Kubernetes_Node (){
     clog info "node join control plane as master"
     kubeadm join ${MASTER_IP}:6443 --token ${TOKEN} --discovery-token-ca-cert-hash sha256:${Hash} --control-plane --certificate-key ${CertificateKey}
     mkdir -p ${HOME}/.kube
-    cp -i /etc/kubernetes/admin.conf ${HOME}/.kube/config
-    chown "$(id -u):$(id -g)" "${HOME}/.kube/config"
+    stage_kubeconfig /etc/kubernetes/admin.conf "${HOME}/.kube/config"
   elif [ ${NODE_MODE} = "node-join-master" ]; then
     clog info "node join cluster as worker"
     kubeadm join ${MASTER_IP}:6443 --token ${TOKEN} --discovery-token-ca-cert-hash sha256:${Hash}
     if [ ! -z ${ACCESS_PASSWORD} ]; then
-      sshpass -p ${ACCESS_PASSWORD} ssh -p ${SSH_PORT} ${SSH_USER}@${MASTER_IP} "kubectl label nodes $nodename node-role.kubernetes.io/node="
+      sshpass -p "${ACCESS_PASSWORD}" ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p ${SSH_PORT} ${SSH_USER}@${MASTER_IP} "kubectl label nodes $nodename node-role.kubernetes.io/node="
     else
       ssh -i ${ACCESS_PRIVATE_KEY_PATH} -o "StrictHostKeyChecking no" ${SSH_USER}@${MASTER_IP} -p ${SSH_PORT} "kubectl label nodes $nodename node-role.kubernetes.io/node="
     fi
       mkdir -p ${HOME}/.kube
-      cp -i /etc/kubernetes/kubelet.conf ${HOME}/.kube/config
-      chown "$(id -u):$(id -g)" "${HOME}/.kube/config"
+      stage_kubeconfig /etc/kubernetes/kubelet.conf "${HOME}/.kube/config"
   fi
 }
 

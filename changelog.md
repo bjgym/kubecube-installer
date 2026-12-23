@@ -34,16 +34,80 @@
   defaults: the hotplugs are off (they pull several gigabytes this installer
   never stages), only the four components it has images for are on, the image
   tag comes from the bundle, and helm is asked to wait so a failed install fails
-- the arm64 frontend image was built and measured: with the command
-  `build_frontend_image` runs — plain `docker build`, `BUILDPLATFORM` passed as a
-  build argument, no buildx — it takes about eleven minutes, four of them node-sass
-  compiling from source, and nginx serves `public/index.html` with a 200
+- the frontend image is built from the console Dockerfile's `node:24-alpine`
+  builder and `nginx:1.27` runtime bases, with plain `docker build` and no
+  buildx; node-sass is no longer part of the build
 - `images/k0s/<version>/images.list` and its CNI companions hold the images k0s  pulls, next to the existing `images/k8s/<version>/images.list`
 - `hack/` carries the acceptance scripts: offline install checks for k0s and for
   kubeadm, a bundle smoke test, the pivot/member onboarding acceptance, the
   scoped-credential acceptance, and the egress blocker they use
 
 ## BugFix
+- `build-offline-bundle.sh` defaults `BUNDLE_MINIMAL` and can build a full
+  kubeadm bundle that installs the platform. The kubeadm bundle selects its
+  bundled containerd instead of the docker tarball it never carried,
+  `install_k8s.sh` imports `images/platform.tar` for a pivot, and the builder no
+  longer builds or archives k0s-only artifacts (the k0s binary, Cilium chart
+  and images, k0s component images) for a kubeadm bundle. With `set -u`, an
+  unset `BUNDLE_MINIMAL` aborted the documented build before preflight finished
+- `install_k8s.sh` only enables kubelet at preparation. Starting it there
+  failed the install before `kubeadm init` because `/var/lib/kubelet/config.yaml`
+  does not exist until kubeadm writes it, and under `set -e` the failed
+  `systemctl enable --now kubelet` aborted the whole install
+- `install_k8s.sh` resolves the staged CNI manifest from its version directory
+  and applies that YAML file, instead of testing the directory with `-f`. Every
+  curated Calico directory uses `calico.yaml` and the kubeadm builder stages
+  later versions under the same name; a full kubeadm bundle therefore survives
+  the CNI step it previously stopped at
+- retrying `entry.sh` on a host whose control plane is already initialized
+  skips `kubeadm init` only after checking that the existing admin.conf points
+  at this installer's endpoint, the local kube-apiserver manifest exists, the
+  node name, InternalIP and kubelet version match this host and
+  `KUBERNETES_VERSION`, and kubeadm-config's version, controlPlaneEndpoint and
+  pod/service subnets match `install.conf`. A mismatch, or an API that never
+  answers, fails instead of initializing over it
+- kubeconfig staging writes `~/.kube/config` with mode 0600 only when it is
+  absent and leaves an identical existing file untouched. A different regular
+  file, a symlink or a non-regular entry is kept unchanged and the install
+  stops with an explicit error; this replaces `cp -i` (which blocked and
+  failed on retry) and avoids `cp -f` silently replacing the user's file
+- `build-offline-bundle.sh` has a `BUNDLE_REPACK_ONLY=true` entry for
+  installer-script-only changes: it verifies the existing bundle and rejects a
+  different image tag, arch, version, CNI, runtime or a customized bundle
+  config, then replaces only the installer scripts and bundle metadata while
+  reusing the images, charts, binaries and offline packages. It never builds,
+  saves or pushes images, and it refuses `PUSH_IMAGES=true`
+- a rebuilt bundle reuses exact upstream Kubernetes, Calico and pause images
+  already on the build host only when the target reference is also a source
+  and its Docker platform is `linux/${ARCH}`; platform and retagged business
+  images are rebuilt or pulled again. `offline/kubectl` is reused only after
+  its version, platform and sha256 match the previous `bundle.manifest` or the
+  published checksum, and a retry no longer fails on an already-local exact
+  image because a registry request was repeated
+- offline kubeadm node join has the tools it needs: the offline package carries
+  `sshpass`, `entry.sh` no longer demands host-installed sshpass, conntrack or
+  unzip before any offline install (the bundle installs the first two), and the
+  password-authenticated ssh calls accept a new master host key instead of
+  waiting on the interactive prompt. A worker previously stopped at the
+  environment check, and then would have stalled at the host-key question
+- an offline host that already has `containerd` but lacks `sshpass` or
+  `conntrack` gets the missing packages from the bundle before joining; the
+  containerd fast path used to return before installing them, so a worker with
+  a pre-existing runtime failed at the password-authenticated join
+- an existing Docker installation no longer short-circuits containerd
+  preparation: Docker is left in place, containerd remains the runtime
+  `install.conf` selects, and the missing offline packages are installed before
+  the install continues
+- the frontend image builder follows the console's `node:24-alpine` base and
+  tries several mirrors for both base images; the previous Node 12 base no
+  longer matches the frontend Dockerfile. Chart and hotplugs copies drop macOS
+  `._*` and `.DS_Store` metadata before Helm sees them, because a `._*.yaml`
+  under `templates/` is parsed as YAML and fails the whole chart render
+- with `PUSH_IMAGES=true` the build logs in to the image registry before pulling
+  the CloudShell base from it, instead of only at the push step
+- scripts documented as commands (`build-offline-bundle.sh`, the cleanup and
+  install scripts and the acceptance scripts) are executable in the checkout,
+  and `prepare-build-host.sh` parses under the current bash
 - stage CoreDNS v1.11.1 from `registry.k8s.io/coredns/coredns` for AgentEnv bundles. The Docker Hub repository has no tag with the leading `v`.
 - `member-bootstrap.sh` and `install_member.sh` complete the console's
   one-command registration without a hand-edited `install.conf`. The bootstrap

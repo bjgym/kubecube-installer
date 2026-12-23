@@ -34,12 +34,14 @@ function env_check() {
     if [ "${distro}" = "k0s" ]; then
       need_full=false
     fi
-    # A single-node offline install needs none of the full set either: sshpass
-    # joins nodes and this installs one, unzip unpacks downloads and nothing is
-    # downloaded, and kube-proxy uses conntrack's kernel side rather than the
-    # tool. A fresh Ubuntu has none of the three, so demanding them rejects a
-    # host that can run the install perfectly well.
-    if [ "${OFFLINE}" = "true" ] && [ "${NODE_MODE}" = "master" ]; then
+    # An offline install needs none of the full set either: the bundle installs
+    # the container runtime and conntrack from its packages, carries sshpass for
+    # a password-authenticated node join, and nothing is downloaded, so unzip is
+    # only for the online path. A fresh Ubuntu has none of the three, so
+    # demanding them rejects a host that can run the install perfectly well.
+    # Restricting this to NODE_MODE=master left a joining node unable to start
+    # on exactly those missing tools the bundle was about to install.
+    if [ "${OFFLINE}" = "true" ]; then
       need_full=false
     fi
 
