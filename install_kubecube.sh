@@ -123,6 +123,14 @@ global:
     agentenvRuntimeJava: agentenv-runtime-java:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     agentenvRuntimeGo: agentenv-runtime-go:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     agentenvRuntimeUbuntu: agentenv-runtime-ubuntu:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    # Every other image the AgentEnv templates and runtime pods can request.
+    agentenvPostgres: postgres:16-alpine
+    agentenvCoreDNS: coredns:v1.11.1
+    agentenvGit: git:2.45.2
+    agentenvSocat: socat:latest
+    pipelineScript: alpine:3.20
+    pipelineBuilder: executor:v1.23.2-debug
+    mcpSmoke: busybox:1.36
     dependenceJob: warden-dependence:${KUBECUBE_WARDEN_DEPENDENCE_TAG:-${KUBECUBE_IMAGE_TAG}}
     ingressController: ingress-nginx-controller:${KUBECUBE_INGRESS_CONTROLLER_TAG:-${KUBECUBE_IMAGE_TAG}}
     ingressControllerJob: ingress-nginx-kube-webhook-certgen:${KUBECUBE_INGRESS_CERTGEN_TAG:-${KUBECUBE_IMAGE_TAG}}
@@ -179,6 +187,15 @@ global:
   localKubeConfig: $(cat /root/.kube/config | base64 -w 0) # local cluster kubeconfig base64
   pivotKubeConfig: $(cat /root/.kube/config | base64 -w 0) # pivot cluster kubeconfig base64
 
+# AgentEnv defaults to the local ServiceAccount identity when no explicit AK/SK
+# is supplied. The workspace labels are optional and only pair together.
+agentenv:
+  local:
+    enabled: true
+    workspace:
+      tenant: "${AGENTENV_LOCAL_TENANT:-}"
+      project: "${AGENTENV_LOCAL_PROJECT:-}"
+
 warden:
   containers:
     warden:
@@ -232,7 +249,10 @@ fi
 check_chart_grants_warden_role ./rendered-manifests.yaml || exit 1
 
 clog info "deploy kubecube"
-/usr/local/bin/helm install kubecube -n ${INSTALL_NAMESPACE} --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml --wait --timeout 15m
+# upgrade --install converges a rerun on the existing release and records each
+# revision for helm rollback; the chart preserves agentenv-secrets and the
+# workspace ownership through its lookup path.
+/usr/local/bin/helm upgrade --install kubecube -n ${INSTALL_NAMESPACE} --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml --wait --timeout 15m
 
 wait_platform_ready
 clog info "kubecube is up in namespace ${INSTALL_NAMESPACE}"

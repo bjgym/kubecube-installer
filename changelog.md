@@ -1,6 +1,14 @@
 # v1.4.0
 
 ## Feature
+- wire the AgentEnv local identity defaults into the pivot values: render the
+  full AgentEnv image set (`agentenvPostgres`, `agentenvCoreDNS`,
+  `agentenvGit`, `agentenvSocat`, `pipelineScript`, `pipelineBuilder`,
+  `mcpSmoke`) and pass `AGENTENV_LOCAL_TENANT`/`AGENTENV_LOCAL_PROJECT` into
+  `agentenv.local.workspace` so `agentenv-workloads` can be a real selectable
+  project space (both empty keeps it platform-admin-only; no credentials are
+  stored in `install.conf`). Install with `helm upgrade --install` so a rerun
+  converges and earlier revisions remain available for rollback
 - carry the network-management component in the offline bundle and in the
   rendered values: `build-offline-bundle.sh` builds `cmd/netmgmt` from
   `kubecube-netmgmt/backend` into the bundle's `netmgmt` image and stages it in

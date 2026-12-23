@@ -6,7 +6,7 @@ What the installer ends up running is drawn below:
 
 ![architecture](./docs/architecture.png)
 
-The installer prepares the node, installs Kubernetes, pre-pulls the images listed in the chart's `images.list`, and then renders the chart. Which components that install contains is decided by `componentsEnable` in the values it renders, not by the installer itself — so the toggles that matter after an install are `global.componentsEnable.netmgmt` and `global.componentsEnable.agentenv`, both `"false"` unless turned on. See the [chart README](https://github.com/kubecube-io/kubecube-chart) for what each key adds.
+The installer prepares the node, installs Kubernetes, pre-pulls the images listed in the chart's `images.list`, and then renders the chart. Which components that install contains is decided by `componentsEnable` in the values it renders, not by the installer itself — so the toggles that matter after an install are `global.componentsEnable.netmgmt` and `global.componentsEnable.agentenv`, both `"false"` unless turned on. When AgentEnv is enabled without explicit legacy AK/SK values it uses the dedicated local `agentenv-orchestrator` identity in `agentenv-workloads`; set `AGENTENV_LOCAL_TENANT` and `AGENTENV_LOCAL_PROJECT` together in `install.conf` to make that workspace a real project space selectable by that tenant/project's users, or leave both empty for an unowned platform workspace selectable only by platform administrators. The installer never writes credentials into `install.conf`. See the [chart README](https://github.com/kubecube-io/kubecube-chart) for what each key adds. The platform is installed with `helm upgrade --install`, so a rerun converges and `helm rollback` has the earlier revisions.
 
 ## Quick start
 
