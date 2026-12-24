@@ -66,6 +66,11 @@ NGINX_VERSION=${NGINX_VERSION:-1.27}
 # kubecube-front is still a valid bundle, with the feature off.
 FRONTEND_ENABLE=${FRONTEND_ENABLE:-false}
 BUNDLE_AGENTENV_ENABLE=${AGENTENV_ENABLE:-}
+BUNDLE_AGENTENV_LEGACY_RUNTIMES=${AGENTENV_LEGACY_RUNTIMES:-}
+BUNDLE_AGENTENV_TOOL_ARCHIVE=${AGENTENV_TOOL_ARCHIVE:-}
+BUNDLE_AGENTENV_TOOL_IMPORT_CLAIM=${AGENTENV_TOOL_IMPORT_CLAIM:-}
+BUNDLE_AGENTENV_TOOL_IMPORT_FILE=${AGENTENV_TOOL_IMPORT_FILE:-}
+BUNDLE_AGENTENV_TOOL_SOURCE_MODE=${AGENTENV_TOOL_SOURCE_MODE:-}
 
 INSTALLER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -84,6 +89,18 @@ source <(sed 's/\r$//' "${INSTALLER_DIR}/install.conf")
 KUBERNETES_DISTRO=${BUNDLE_DISTRO:-${KUBERNETES_DISTRO}}
 KUBERNETES_VERSION=${BUNDLE_KUBERNETES_VERSION:-${KUBERNETES_VERSION}}
 AGENTENV_ENABLE=${BUNDLE_AGENTENV_ENABLE:-${AGENTENV_ENABLE:-false}}
+# Opt into legacy images only for upgrades that still need them.
+AGENTENV_LEGACY_RUNTIMES=${BUNDLE_AGENTENV_LEGACY_RUNTIMES:-${AGENTENV_LEGACY_RUNTIMES:-false}}
+# Optional prebuilt offline tool archive. When set, the bundle copies it under
+# tools/ and writes an independent tools/SHA256SUMS checksum manifest. The
+# target expects the archive on a PVC mounted read-only at /import.
+AGENTENV_TOOL_ARCHIVE=${BUNDLE_AGENTENV_TOOL_ARCHIVE:-${AGENTENV_TOOL_ARCHIVE:-}}
+AGENTENV_TOOL_IMPORT_CLAIM=${BUNDLE_AGENTENV_TOOL_IMPORT_CLAIM:-${AGENTENV_TOOL_IMPORT_CLAIM:-}}
+AGENTENV_TOOL_IMPORT_FILE=${BUNDLE_AGENTENV_TOOL_IMPORT_FILE:-${AGENTENV_TOOL_IMPORT_FILE:-}}
+AGENTENV_TOOL_SOURCE_MODE=${BUNDLE_AGENTENV_TOOL_SOURCE_MODE:-${AGENTENV_TOOL_SOURCE_MODE:-}}
+AGENTENV_TOOL_ARCHIVE_RELPATH=""
+AGENTENV_TOOL_ARCHIVE_SHA256=""
+
 # Default the build mode here, too: the script runs with set -u and
 # BUNDLE_MINIMAL is read in preflight and Main, where an unset one aborts the
 # build before it starts ("BUNDLE_MINIMAL: unbound variable").
@@ -350,7 +367,7 @@ function tag_for() {
   case "$1" in
     cloudshell) echo "${CLOUDSHELL_IMAGE_TAG:-v1.2.6}" ;;
     frontend) echo "${FRONTEND_IMAGE_TAG:-v1.3.0-multi}" ;;
-    agentenv) echo "${AGENTENV_IMAGE_TAG:-v0.1.0}" ;;
+    agentenv) echo "${AGENTENV_IMAGE_TAG:-v0.1.3}" ;;
     netmgmt) echo "${NETMGMT_IMAGE_TAG:-${IMAGE_TAG}}" ;;
     audit) echo "${AUDIT_IMAGE_TAG}" ;;
     webconsole) echo "${WEBCONSOLE_IMAGE_TAG}" ;;
@@ -709,11 +726,15 @@ EOF
         "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:$(tag_for agentenv)"
         "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-envd:$(tag_for agentenv)"
         "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-browser:$(tag_for agentenv)"
-        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:$(tag_for agentenv)"
-        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:$(tag_for agentenv)"
-        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:$(tag_for agentenv)"
         "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:$(tag_for agentenv)"
       )
+      if [ "${AGENTENV_LEGACY_RUNTIMES}" = "true" ]; then
+        push_images+=(
+          "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:$(tag_for agentenv)"
+          "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:$(tag_for agentenv)"
+          "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:$(tag_for agentenv)"
+        )
+      fi
     fi
 
     login_registry
@@ -949,8 +970,13 @@ function build_agentenv_images() {
     --build-arg "BUILDPLATFORM=linux/${ARCH}" \
     -f "${ctx}/Dockerfile" "${ctx}"
 
+  local agentenv_targets=(envd browser runtime-ubuntu)
+  if [ "${AGENTENV_LEGACY_RUNTIMES}" = "true" ]; then
+    agentenv_targets+=(runtime-node-python runtime-java runtime-go)
+  fi
+
   local target
-  for target in envd browser runtime-node-python runtime-java runtime-go runtime-ubuntu; do
+  for target in "${agentenv_targets[@]}"; do
     local df="${ctx}/images/${target}/Dockerfile"
     if [ -f "${df}" ]; then
       log "building agentenv-${target} image (${ARCH})"
@@ -985,6 +1011,35 @@ function build_agentenv_images() {
       fi
     fi
   done
+}
+
+# collect_agentenv_tools_archive copies an optional prebuilt offline tool
+# archive into the bundle and writes its independent checksum manifest. The
+# chart mounts the target-side PVC read-only at /import, and
+# agentenv.toolSource.bootstrap.importFile names this archive relative to it.
+function collect_agentenv_tools_archive() {
+  if [ -z "${AGENTENV_TOOL_ARCHIVE}" ]; then
+    log "no offline agentenv tool archive configured; skipping tools/SHA256SUMS"
+    return 0
+  fi
+  if [ ! -f "${AGENTENV_TOOL_ARCHIVE}" ]; then
+    die "AGENTENV_TOOL_ARCHIVE names a missing file: ${AGENTENV_TOOL_ARCHIVE}"
+  fi
+
+  local archive_name
+  archive_name=$(basename "${AGENTENV_TOOL_ARCHIVE}")
+  mkdir -p "${OUT}/tools"
+  cp -a "${AGENTENV_TOOL_ARCHIVE}" "${OUT}/tools/${archive_name}"
+  (
+    cd "${OUT}/tools"
+    sha256sum "${archive_name}" > SHA256SUMS
+  )
+  AGENTENV_TOOL_ARCHIVE_RELPATH="tools/${archive_name}"
+  AGENTENV_TOOL_ARCHIVE_SHA256=$(sha256sum "${OUT}/tools/${archive_name}" | awk '{print $1}')
+  if [ -z "${AGENTENV_TOOL_IMPORT_FILE}" ]; then
+    AGENTENV_TOOL_IMPORT_FILE="${archive_name}"
+  fi
+  log "offline agentenv tool archive: ${AGENTENV_TOOL_ARCHIVE_RELPATH} (${AGENTENV_TOOL_ARCHIVE_SHA256})"
 }
 
 # --------------------------------------------------- k0s component images
@@ -1152,9 +1207,6 @@ function save_images() {
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:$(tag_for agentenv)"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-envd:$(tag_for agentenv)"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-browser:$(tag_for agentenv)"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:$(tag_for agentenv)"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:$(tag_for agentenv)"
-      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:$(tag_for agentenv)"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:$(tag_for agentenv)"
       "docker.io/library/redis:7.2-alpine"
       "mysql-custom:8-1"
@@ -1162,6 +1214,13 @@ function save_images() {
       "redis-custom:7.2"
       "minio-custom:latest"
     )
+    if [ "${AGENTENV_LEGACY_RUNTIMES}" = "true" ]; then
+      agentenv_images+=(
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-node-python:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-java:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-go:$(tag_for agentenv)"
+      )
+    fi
     local source
     for source in "${agentenv_upstream_images[@]}"; do
       agentenv_images+=("${IMAGE_REGISTRY}/${IMAGE_PROJECT}/${source##*/}")
@@ -1236,6 +1295,12 @@ KUBECUBE_METRICS_SERVER_IMAGE=$(metrics_server_image)
 KUBECUBE_CLOUDSHELL_TAG=$(tag_for cloudshell)
 KUBECUBE_FRONTEND_TAG=$(tag_for frontend)
 KUBECUBE_AGENTENV_TAG=$(tag_for agentenv)
+KUBECUBE_AGENTENV_LEGACY_RUNTIMES=${AGENTENV_LEGACY_RUNTIMES}
+KUBECUBE_AGENTENV_TOOL_ARCHIVE=${AGENTENV_TOOL_ARCHIVE_RELPATH}
+KUBECUBE_AGENTENV_TOOL_ARCHIVE_SHA256=${AGENTENV_TOOL_ARCHIVE_SHA256}
+KUBECUBE_AGENTENV_TOOL_IMPORT_CLAIM=${AGENTENV_TOOL_IMPORT_CLAIM}
+KUBECUBE_AGENTENV_TOOL_IMPORT_FILE=${AGENTENV_TOOL_IMPORT_FILE}
+KUBECUBE_AGENTENV_TOOL_SOURCE_MODE=${AGENTENV_TOOL_SOURCE_MODE}
 KUBECUBE_NETMGMT_TAG=$(tag_for netmgmt)
 KUBECUBE_VERSION=${KUBECUBE_VERSION}
 K0S_VERSION=${K0S_VERSION}
@@ -1262,6 +1327,12 @@ CNI="${CNI}"
 KUBECUBE_IMAGE_TAG="${IMAGE_TAG}"
 KUBECUBE_IMAGE_REGISTRY="${IMAGE_REGISTRY}"
 KUBECUBE_IMAGE_PROJECT="${IMAGE_PROJECT}"
+AGENTENV_LEGACY_RUNTIMES="${AGENTENV_LEGACY_RUNTIMES}"
+AGENTENV_TOOL_ARCHIVE_PATH="${AGENTENV_TOOL_ARCHIVE_RELPATH}"
+AGENTENV_TOOL_ARCHIVE_SHA256="${AGENTENV_TOOL_ARCHIVE_SHA256}"
+AGENTENV_TOOL_IMPORT_CLAIM="${AGENTENV_TOOL_IMPORT_CLAIM}"
+AGENTENV_TOOL_IMPORT_FILE="${AGENTENV_TOOL_IMPORT_FILE}"
+AGENTENV_TOOL_SOURCE_MODE="${AGENTENV_TOOL_SOURCE_MODE}"
 
 # The kubeadm path reads its distribution binary, its images and its container
 # runtime from a directory of loose files rather than from the network; the two
@@ -1430,6 +1501,16 @@ function repack_installer_only() {
   check_repack_value "${conf}" MASTER_IP "${MASTER_IP}"
   check_repack_value "${conf}" ACCESS_PASSWORD "${ACCESS_PASSWORD}"
   check_repack_value "${conf}" ACCESS_PRIVATE_KEY_PATH "${ACCESS_PRIVATE_KEY_PATH}"
+
+  # A scripts-only repack reuses the verified images and tool archive.
+  # Restore their settings before write_bundle_files regenerates both configs.
+  AGENTENV_LEGACY_RUNTIMES=$(last_conf_value "${conf}" AGENTENV_LEGACY_RUNTIMES)
+  AGENTENV_LEGACY_RUNTIMES=${AGENTENV_LEGACY_RUNTIMES:-false}
+  AGENTENV_TOOL_ARCHIVE_RELPATH=$(last_conf_value "${conf}" AGENTENV_TOOL_ARCHIVE_PATH)
+  AGENTENV_TOOL_ARCHIVE_SHA256=$(last_conf_value "${conf}" AGENTENV_TOOL_ARCHIVE_SHA256)
+  AGENTENV_TOOL_IMPORT_CLAIM=$(last_conf_value "${conf}" AGENTENV_TOOL_IMPORT_CLAIM)
+  AGENTENV_TOOL_IMPORT_FILE=$(last_conf_value "${conf}" AGENTENV_TOOL_IMPORT_FILE)
+  AGENTENV_TOOL_SOURCE_MODE=$(last_conf_value "${conf}" AGENTENV_TOOL_SOURCE_MODE)
 
   if [ "${BUNDLE_MINIMAL}" != "true" ] && [ ! -s "${OUT}/images/platform.tar" ]; then
     die "repack mode is reusing a full bundle but images/platform.tar is missing; run a full build"
@@ -1736,7 +1817,7 @@ function Main() {
   # how one failing step turned into four attempts. Everything else is rebuilt
   # from scratch, so nothing stale can reach the manifest.
   # shellcheck disable=SC2115  # OUT is assigned above with a default and set -u is on, so it cannot be empty here.
-  rm -rf "${OUT}/bin" "${OUT}/charts" "${OUT}/k0s" "${OUT}/images" "${OUT}/manifests"
+  rm -rf "${OUT}/bin" "${OUT}/charts" "${OUT}/k0s" "${OUT}/images" "${OUT}/manifests" "${OUT}/tools"
   mkdir -p "${OUT}"/{manifests,charts,k0s,images,bin}
 
   # the installer scripts travel in the bundle: the target machine has no copy.
@@ -1786,6 +1867,7 @@ function Main() {
       build_cilium_images
       build_k0s_component_images
     fi
+    collect_agentenv_tools_archive
   fi
   build_binaries
   if [ "${KUBERNETES_DISTRO}" = "kubeadm" ]; then

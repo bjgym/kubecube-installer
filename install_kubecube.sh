@@ -29,6 +29,26 @@ if [ -z "${KUBECUBE_IMAGE_TAG}" ]; then
   exit 1
 fi
 
+# Verify the optional offline tool archive carried by the bundle when one was
+# staged. The archive travels to a pre-mounted PVC (/import on the ToolSource
+# Pod), so its checksum is recorded independently from the bundle manifest.
+if [ "${OFFLINE}" = "true" ] && [ -n "${AGENTENV_TOOL_ARCHIVE_PATH:-}" ]; then
+  tool_archive="${OFFLINE_BUNDLE_DIR}/${AGENTENV_TOOL_ARCHIVE_PATH#/}"
+  if [ ! -f "${tool_archive}" ]; then
+    clog error "the bundle tool archive is missing: ${tool_archive}"
+    exit 1
+  fi
+  tool_archive_expected="${AGENTENV_TOOL_ARCHIVE_SHA256:-${KUBECUBE_AGENTENV_TOOL_ARCHIVE_SHA256:-}}"
+  if [ -n "${tool_archive_expected}" ]; then
+    tool_archive_actual=$(sha256sum "${tool_archive}" | awk '{print $1}')
+    if [ "${tool_archive_actual}" != "${tool_archive_expected}" ]; then
+      clog error "tool archive checksum mismatch: want ${tool_archive_expected}, got ${tool_archive_actual}"
+      exit 1
+    fi
+  fi
+  clog info "tool archive verified: ${AGENTENV_TOOL_ARCHIVE_PATH}"
+fi
+
 if [ -z "${KUBECUBE_IMAGE_REGISTRY}" ]; then
   KUBECUBE_IMAGE_REGISTRY="docker-hub.gitee.work"
 fi
@@ -73,6 +93,17 @@ function render_values() {
   else
     metrics_server_image="metrics-server:${KUBECUBE_IMAGE_TAG}"
   fi
+
+  local agentenv_tool_source_mode="${AGENTENV_TOOL_SOURCE_MODE:-}"
+  if [ -z "${agentenv_tool_source_mode}" ]; then
+    if [ "${OFFLINE}" = "true" ]; then
+      agentenv_tool_source_mode="offline"
+    else
+      agentenv_tool_source_mode="online"
+    fi
+  fi
+  local agentenv_tool_import_claim="${AGENTENV_TOOL_IMPORT_CLAIM:-${KUBECUBE_AGENTENV_TOOL_IMPORT_CLAIM:-}}"
+  local agentenv_tool_import_file="${AGENTENV_TOOL_IMPORT_FILE:-${KUBECUBE_AGENTENV_TOOL_IMPORT_FILE:-}}"
 
   # Ingress is optional and is not part of the offline bundle: its arm64 images are not
   # obtainable from this network or from the project's registry, so the subchart would
@@ -119,9 +150,6 @@ global:
     agentenv: agentenv:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     envd: agentenv-envd:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     agentenvBrowser: agentenv-browser:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
-    agentenvRuntimeNodePython: agentenv-runtime-node-python:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
-    agentenvRuntimeJava: agentenv-runtime-java:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
-    agentenvRuntimeGo: agentenv-runtime-go:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     agentenvRuntimeUbuntu: agentenv-runtime-ubuntu:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     dependenceJob: warden-dependence:${KUBECUBE_WARDEN_DEPENDENCE_TAG:-${KUBECUBE_IMAGE_TAG}}
     ingressController: ingress-nginx-controller:${KUBECUBE_INGRESS_CONTROLLER_TAG:-${KUBECUBE_IMAGE_TAG}}
@@ -178,6 +206,17 @@ global:
 
   localKubeConfig: $(cat /root/.kube/config | base64 -w 0) # local cluster kubeconfig base64
   pivotKubeConfig: $(cat /root/.kube/config | base64 -w 0) # pivot cluster kubeconfig base64
+
+agentenv:
+  # Embedded tool source follows the agentenv component switch. Offline bundles
+  # default to offline bootstrap and wait for a console upload or a pre-mounted
+  # import PVC at /import; set AGENTENV_TOOL_IMPORT_CLAIM/FILE in install.conf to
+  # wire a pre-staged archive instead.
+  toolSource:
+    bootstrap:
+      mode: "${agentenv_tool_source_mode}"
+      importClaim: "${agentenv_tool_import_claim}"
+      importFile: "${agentenv_tool_import_file}"
 
 warden:
   containers:
