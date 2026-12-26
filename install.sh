@@ -5,10 +5,7 @@ source /etc/kubecube/manifests/install.conf
 source /etc/kubecube/manifests/install-plan.sh || exit 1
 CUSTOMIZE=false
 install_plan || exit $?
-if [[ -f /etc/kubecube/manifests/release-1.1.42.yaml ]]; then
-  source /etc/kubecube/manifests/release.sh || exit 2
-  check_release /etc/kubecube/kubecube-chart /etc/kubecube/manifests/release-1.1.42.yaml || exit 2
-fi
+workspace_release_values /etc/kubecube || exit 2
 
 system_info
 

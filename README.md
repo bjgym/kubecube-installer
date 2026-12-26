@@ -23,6 +23,9 @@ From the installer checkout run the read-only release check first. It compares
 the exact chart metadata and all 28 component tags in [the release mapping](release-1.1.42.yaml)
 with `values.yaml` and the pre-pull inventory `images.list`. A missing mapping
 or version mismatch stops before staging. The check prints the export line.
+Only a local chart staged through `KUBECUBE_LOCAL_CHART` activates this mapping.
+Without its `.workspace-release` marker the installer uses the supplied tags.
+Offline bundles always take their tags from `bundle.env`.
 
 ```bash
 bash ./entry.sh --check-release

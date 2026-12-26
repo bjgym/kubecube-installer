@@ -62,6 +62,7 @@ stage_release() {
   cp -a "$installer"/{install*.sh,utils.sh,release.sh,release-1.1.42.yaml,cni,kubeadm} "$temp/manifests/" || return 1
   cp -p "$config" "$temp/manifests/install.conf" || return 1
   check_release "$temp/kubecube-chart" "$temp/manifests/release-1.1.42.yaml" || return 2
+  printf '%s\n' 1.1.42 > "$temp/manifests/.workspace-release" || return 1
   # Record the validated version for CUSTOMIZE and subsequent staged runs.
   if ! grep -Fxq '# Workspace release 1.1.42' "$temp/manifests/install.conf"; then
     printf '\n# Workspace release 1.1.42\nKUBECUBE_VERSION="1.1.42"\nKUBECUBE_IMAGE_TAG="v1.8.3"\n' >> "$temp/manifests/install.conf" || return 1

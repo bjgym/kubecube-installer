@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 # Shared by the entry preflight and the staged installer.
+# Only stage_release creates this marker. Presence of a YAML file on its own
+# must not change archive installs or the image tags selected by bundle.env.
+workspace_release_values() {
+  local root=$1
+  release_values=()
+  if [[ ${OFFLINE:-false} == true || ! -f $root/manifests/.workspace-release ]]; then
+    return 0
+  fi
+  if [[ $(<"$root/manifests/.workspace-release") != 1.1.42 ]]; then
+    echo 'Unknown workspace release. Run bash entry.sh --check-release and restage the matching checkout.' >&2
+    return 2
+  fi
+  source "$root/manifests/release.sh" || return 2
+  check_release "$root/kubecube-chart" "$root/manifests/release-1.1.42.yaml" || return 2
+  release_values=(-f "$root/manifests/release-1.1.42.yaml")
+}
+
 install_plan() {
   local role=cluster source=explicit address_source=KUBERNETES_BIND_ADDRESS
   local endpoint=existing-kubeconfig bind=${KUBERNETES_BIND_ADDRESS:-}

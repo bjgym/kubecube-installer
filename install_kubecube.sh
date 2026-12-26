@@ -11,6 +11,8 @@
 
 source /etc/kubecube/manifests/utils.sh
 source /etc/kubecube/manifests/install.conf
+source /etc/kubecube/manifests/install-plan.sh || exit 2
+workspace_release_values /etc/kubecube || exit 2
 
 # The bundle records the image tag it was built with, so the values here and the
 # images imported into the cluster come from one place. Guessing the tag would
@@ -269,8 +271,6 @@ function wait_platform_ready() {
 }
 
 render_values
-release_values=()
-if [[ -f ./release-1.1.42.yaml ]]; then release_values=(-f ./release-1.1.42.yaml); fi
 
 # Render once before installing. A chart that cannot render would fail the install anyway,
 # and a chart that renders without the warden's role installs a platform whose members

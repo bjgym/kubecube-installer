@@ -33,7 +33,18 @@ test -s stage/manifests/install.sh
 chart="$PWD/stage/kubecube-chart"
 lock="$PWD/stage/manifests/release-1.1.42.yaml"
 echo 'global: {nodeIP: 192.0.2.1, images: {kubecube: "kubecube:v1.8.3", warden: "warden:v1.8.3"}}' >overrides.yaml
-helm template kubecube "$chart" -n kubecube-system -f overrides.yaml -f "$lock" >rendered
+source "$PWD/stage/manifests/install-plan.sh"
+OFFLINE=true workspace_release_values "$PWD/stage"
+[[ ${#release_values[@]} == 0 ]]
+helm template kubecube "$chart" -n kubecube-system -f overrides.yaml "${release_values[@]}" >rendered
+grep -q '/kubecube:v1.8.3' rendered
+mv stage/manifests/.workspace-release saved-marker
+OFFLINE=false workspace_release_values "$PWD/stage"
+[[ ${#release_values[@]} == 0 ]]
+mv saved-marker stage/manifests/.workspace-release
+OFFLINE=false workspace_release_values "$PWD/stage"
+[[ ${release_values[1]} == "$lock" ]]
+helm template kubecube "$chart" -n kubecube-system -f overrides.yaml "${release_values[@]}" >rendered
 grep -q '/cube:v1.8.3' rendered
 grep -q '/warden:v1.8.2' rendered
 ! grep -q '/kubecube:v1.8.3' rendered

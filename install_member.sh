@@ -24,6 +24,8 @@
 
 source /etc/kubecube/manifests/utils.sh
 source /etc/kubecube/manifests/install.conf
+source /etc/kubecube/manifests/install-plan.sh || exit 2
+workspace_release_values /etc/kubecube || exit 2
 
 # The bundle records the image tag it was built with; guessing it produces a
 # release that never pulls.
@@ -292,8 +294,6 @@ untaint_single_node "${MEMBER_KUBECONFIG}"
 open_member_apiserver
 
 render_values "${MEMBER_KUBECONFIG}" "${PIVOT_KUBECONFIG}"
-release_values=()
-if [[ -f ./release-1.1.42.yaml ]]; then release_values=(-f ./release-1.1.42.yaml); fi
 
 clog info "deploy the member side as ${MEMBER_CLUSTER_NAME}, registering with ${PIVOT_CUBE_HOST}"
 KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \

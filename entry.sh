@@ -249,7 +249,7 @@ if [[ -f $BUNDLE_ENV ]]; then
 else
   config="$MANIFEST_BASE/manifests/install.conf"
   [[ -r $config ]] || config="$ENTRY_DIR/install.conf"
-  if [[ -e $MANIFEST_BASE/manifests/release-1.1.42.yaml && -z ${KUBECUBE_LOCAL_CHART:-} && -z ${INSTALLER_VERSION:-} ]]; then
+  if [[ -e $MANIFEST_BASE/manifests/.workspace-release && -z ${KUBECUBE_LOCAL_CHART:-} && -z ${INSTALLER_VERSION:-} ]]; then
     echo 'This host uses a workspace release. Run bash entry.sh --check-release and export the printed values, or explicitly set INSTALLER_VERSION to switch to archive mode.' >&2
     exit 2
   fi
