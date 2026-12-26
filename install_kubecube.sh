@@ -218,7 +218,7 @@ function render_values() {
   namespace_pool="$(render_namespace_pool)"
   proxy_cidrs="$(detect_control_plane_cidrs)"
   proxy_list="$(render_proxy_source_cidrs "${proxy_cidrs}")"
-  if [ "${KUBERNETES_DISTRO}" = "k0s" ]; then
+  if [ "${KUBERNETES_DISTRO}" = "k0s" ] && ! k0s_helm_metrics_enabled; then
     metric_server="false"
   fi
 
@@ -374,7 +374,7 @@ global:
   dependencesEnable:
     ingressController: "${INGRESS_CONTROLLER_ENABLE}" # optional: the bundle stages its images
     localPathStorage: "${LOCAL_PATH_STORAGE_ENABLE}"
-    metricServer: "${metric_server}" # k0s ships its own, so this stays "false" there.
+    metricServer: "${metric_server}"
   # The bundled controller runs on hostNetwork. Without a cloud load balancer
   # its LoadBalancer Service would stay pending forever, so expose it on the
   # nodes with the chart's internal NodePort option instead.

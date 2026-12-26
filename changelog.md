@@ -1,6 +1,8 @@
 # v1.4.0
 
 ## Feature
+- allow a new k0s pivot to install metrics-server with the Helm release via
+  `K0S_HELM_METRICS_SERVER`, preserving the built-in provider by default.
 - render the monitoring Alertmanager secret-hook image for the target
   architecture through `global.images.kubectlTools`: an amd64 install keeps the
   published `docker.io/kubecube/kubectl-tools:1.21.0`, while an arm64 offline

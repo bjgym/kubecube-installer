@@ -15,10 +15,8 @@
 #     "<image>:<tag>", so pinning the full reference there yields
 #     "pause:3.8:3.8" and every pod sandbox fails. The bundle imports
 #     registry.k8s.io/pause:3.8 under its own name instead.
-#   * it does not disable k0s' bundled metrics-server. The chart's own
-#     metrics-server subchart is turned off in install_kubecube.sh, and the
-#     cluster keeps the one k0s ships: disabling both leaves the platform with
-#     no metrics at all and every usage figure in the console reads zero.
+#   * it does not disable the bundled metrics-server unless a pivot install
+#     explicitly enables its Helm replacement.
 #   * it does not install a CNI manifest of its own for kuberouter or calico:
 #     k0s owns those two providers and installs them itself.
 #
@@ -292,6 +290,9 @@ function k0s_service_install() {
   local args=(--single --config "${K0S_CONFIG}")
   if [ "${CNI}" = "cilium" ] && [ "${CILIUM_KUBE_PROXY_REPLACEMENT}" = "true" ]; then
     args+=(--disable-components kube-proxy)
+  fi
+  if k0s_helm_metrics_enabled; then
+    args+=(--disable-components metrics-server)
   fi
 
   clog info "installing the k0scontroller service: k0s install controller ${args[*]}"
