@@ -1,6 +1,9 @@
 # v1.4.0
 
 ## Feature
+- Bootstrap a new member's Helm-managed RBAC with Warden scaled to zero.
+  The first release never embeds operator kubeconfigs. Start Warden only
+  with scoped credentials. Propagate Helm errors through the offline entry.
 - Support `AGENTENV_LOCAL_TOOL_IMPORT=true` with `AGENTENV_ENABLE=true`
   and `AGENTENV_TOOL_ARCHIVE` on fresh single-node offline installs under
   `/opt/kubecube-offline`. Chart 1.1.49 mounts the verified archive read-only.

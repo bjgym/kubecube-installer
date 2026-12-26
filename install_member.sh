@@ -22,6 +22,7 @@
 #                     (default /etc/kubernetes/admin.conf)
 #   MEMBER_CLUSTER_NAME the name the member registers under (default: hostname)
 
+umask 077
 source /etc/kubecube/manifests/utils.sh
 source /etc/kubecube/manifests/install.conf
 
@@ -153,10 +154,7 @@ function open_member_apiserver() {
 # overriding it uses.
 PIVOT_JWT_SECRET=${PIVOT_JWT_SECRET:-56F0D8DB90241C6E}
 
-# render_values takes the two kubeconfigs to embed. It is called twice: once with
-# the operator's own credentials, which is what creates the ServiceAccounts and
-# roles the scoped credentials are for, and once with the scoped ones, so that
-# what stays in the Secret is never an admin kubeconfig.
+# Never serialize operator credentials into release values, including revision 1.
 function render_values() {
   local local_kubeconfig=$1 pivot_kubeconfig=$2
   clog info "render member values for the kubecube chart (image tag ${KUBECUBE_IMAGE_TAG})"
@@ -226,8 +224,8 @@ global:
     metricServer: "false"
 
   # local: this cluster. pivot: the platform, which the warden uses to report in.
-  localKubeConfig: $(base64 -w 0 < "${local_kubeconfig}")
-  pivotKubeConfig: $(base64 -w 0 < "${pivot_kubeconfig}")
+  localKubeConfig: "$(base64 -w 0 < "${local_kubeconfig}")"
+  pivotKubeConfig: "$(base64 -w 0 < "${pivot_kubeconfig}")"
 
 warden:
   containers:
@@ -293,23 +291,17 @@ function wait_member_ready() {
 untaint_single_node "${MEMBER_KUBECONFIG}"
 open_member_apiserver
 
-render_values "${MEMBER_KUBECONFIG}" "${PIVOT_KUBECONFIG}"
+# Bootstrap the Helm-owned RBAC before minting its token. With zero Warden
+# replicas, no kubeconfig is needed or saved in the first release. A retry or
+# upgrade with an existing account must not scale a healthy Warden down.
+if ! kubectl --kubeconfig "${MEMBER_KUBECONFIG}" -n "${NS}" get sa kubecube-member-agent >/dev/null 2>&1; then
+  render_values /dev/null /dev/null || exit 1
+  clog info "bootstrap the member roles for ${MEMBER_CLUSTER_NAME}"
+  KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
+    /etc/kubecube/kubecube-chart -f ./member-values.yaml --set warden.replicas=0 \
+    --set global.existingKubeconfigsSecret=bootstrap-unused --wait --timeout 15m || exit 1
+fi
 
-clog info "deploy the member side as ${MEMBER_CLUSTER_NAME}, registering with ${PIVOT_CUBE_HOST}"
-KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
-  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m
-
-# The scoped credentials, now that the chart has created the ServiceAccounts and
-# the roles they are for.
-#
-# Two passes rather than one because of the order the objects have to exist in: a
-# kubeconfig is an *input* to the chart, and the ServiceAccount it names is
-# created *by* that chart. The first pass carries the operator's own kubeconfigs
-# and exists to create the accounts and rules; the second replaces both with
-# ServiceAccount tokens bound to templates/agent-rbac.yaml, so what stays in the
-# Secret afterwards — and what the warden registers with the pivot as this
-# cluster's kubeconfig — is a token that can be revoked and that carries no
-# secret read, no node write and no exec.
 member_agent_kubeconfig=/etc/kubecube/member-agent.kubeconfig
 pivot_agent_kubeconfig=/etc/kubecube/pivot-agent.kubeconfig
 
@@ -327,31 +319,26 @@ else
   agent_kubeconfig "${PIVOT_KUBECONFIG}" warden-agent "${NS}" "${pivot_agent_kubeconfig}" || exit 1
 fi
 
-render_values "${member_agent_kubeconfig}" "${pivot_agent_kubeconfig}"
-clog info "re-deploy the member side with the scoped credentials"
+render_values "${member_agent_kubeconfig}" "${pivot_agent_kubeconfig}" || exit 1
+clog info "deploy the member side with the scoped credentials"
 KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
-  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m
+  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m || exit 1
 
-# The kubeconfigs live in a Secret, and a Secret change does not roll a
-# Deployment. The warden reads both files once at startup, so without this it
-# goes on using whatever it read before — the admin kubeconfig the first pass
-# gave it — and the second pass buys nothing while every check still looks green.
+# A Secret change alone does not restart Warden on upgrades.
 clog info "restart the warden so it picks the scoped credentials up"
-KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout restart deploy/warden
-KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout status deploy/warden --timeout=300s
+KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout restart deploy/warden || exit 1
+KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout status deploy/warden --timeout=300s || exit 1
 
 # The pivot reads this cluster's kubeconfig from the Cluster CR, and the warden's
 # registration only ever creates that object: it treats AlreadyExists as success
-# and never updates it. So the scoped credential has to be written where the
-# pivot actually looks, or the pivot goes on dialling the member with whatever
-# the first pass registered — an admin kubeconfig, held by the cluster the
-# platform is meant to be managing with limited rights.
+# and never updates it. Replace old credentials on existing clusters.
 #
 # A merge patch of that single field, not a re-apply of the object: applying a
 # full dump makes the platform re-ensure the member's resources, and the tenancy
 # objects it rewrites then carry an empty pivotResourceVersion, which its own
 # sync path cannot parse (strconv.Atoi fails and the object is skipped for good).
-cluster_creds_patch=/tmp/kubecube-member-kubeconfig-patch.yaml
+cluster_creds_patch=$(mktemp) || exit 1
+trap 'rm -f "${cluster_creds_patch}"' EXIT
 cat > "${cluster_creds_patch}" <<EOF
 spec:
   kubeconfig: $(base64 -w 0 < "${member_agent_kubeconfig}")

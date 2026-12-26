@@ -93,7 +93,7 @@ fi
 if [[ ${INSTALL_KUBECUBE_PIVOT} = "true" ]]; then
 # download helm to install kubecube helm chart
 helm_download
-/bin/bash /etc/kubecube/manifests/install_kubecube.sh
+/bin/bash /etc/kubecube/manifests/install_kubecube.sh || exit 1
 fi
 
 # A member is the other half of onboarding: the same chart, with the pivot's own

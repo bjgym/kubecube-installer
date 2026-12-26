@@ -9,6 +9,7 @@
 # upstream image tags. None of that survives an offline arm64 install, so every
 # one of those is written out explicitly below.
 
+umask 077
 source /etc/kubecube/manifests/utils.sh
 source /etc/kubecube/manifests/install.conf
 
@@ -287,15 +288,6 @@ function render_values() {
       kubectl_tools_tag="${kubectl_tools_tag:-1.21.0}"
     fi
     kubectl_tools_image="${kubectl_tools_registry}/${kubectl_tools_project}/kubectl-tools:${kubectl_tools_tag}"
-  fi
-
-  # Ingress is optional and is not part of the offline bundle: its arm64 images are not
-  # obtainable from this network or from the project's registry, so the subchart would
-  # sit in ImagePullBackOff and take the release down with it. An operator who has
-  # brought the two images themselves can turn it on; this says so instead of leaving
-  # them to discover it at the end of a fifteen-minute wait.
-  if [ "${INGRESS_CONTROLLER_ENABLE}" = "true" ]; then
-    clog warn "ingress is enabled, but the offline bundle carries no ingress images: the subchart needs the controller and its certgen from a source you supply"
   fi
 
   clog info "render pivot values for kubecube chart values (image tag ${KUBECUBE_IMAGE_TAG})"
