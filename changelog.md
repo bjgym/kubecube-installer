@@ -1,6 +1,8 @@
 # v1.4.0
 
 ## Feature
+- A member-only offline bundle stages the chart and imports the member's
+  platform archive during kubeadm setup, without installing a second pivot.
 - Add opt-in `K0S_ISOLATE_DNS_SEARCH` for wildcard host search domains and
   `FRONTEND_TEST_TLS` for an isolated test console on HTTPS port 30444. The
   self-signed IP certificate is generated on first install and lasts 30 days.

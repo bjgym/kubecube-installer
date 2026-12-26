@@ -120,14 +120,15 @@ function bundle_stage() {
   rm -rf "${MANIFEST_BASE}/manifests"
   cp -a "${ENTRY_DIR}/manifests" "${MANIFEST_BASE}/manifests"
 
-  # The chart is only needed when this bundle installs the platform. A minimal
-  # bundle carries the distribution's artefacts alone — a cluster and nothing
-  # else — so demanding a chart it does not have would stop it before it starts.
-  # The last assignment wins in install.conf, which is why this reads the file
-  # rather than the environment.
-  local install_pivot
-  install_pivot=$(grep -E '^INSTALL_KUBECUBE_PIVOT=' "${MANIFEST_BASE}/manifests/install.conf" | tail -1 | cut -d'"' -f2)
-  if [ "${install_pivot}" = "true" ]; then
+  # Both pivot and member installs use the chart. Read the same config
+  # entry.sh will source below, including its last-assignment overrides.
+  local install_platform
+  install_platform=$(awk -F= '
+    $1 == "INSTALL_KUBECUBE_PIVOT" {pivot=$2}
+    $1 == "INSTALL_KUBECUBE_MEMBER" {member=$2}
+    END {gsub(/"/,"",pivot); gsub(/"/,"",member); print (pivot=="true" || member=="true")}
+  ' "${ENTRY_DIR}/install.conf")
+  if [ "${install_platform}" = 1 ]; then
     if [ ! -d "${ENTRY_DIR}/charts/kubecube-chart" ]; then
       echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[31mERROR\033[0m this bundle installs the platform but has no charts/kubecube-chart"
       exit 1
