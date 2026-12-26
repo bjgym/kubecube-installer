@@ -393,6 +393,11 @@ global:
   localKubeConfig: $(cat /root/.kube/config | base64 -w 0) # local cluster kubeconfig base64
   pivotKubeConfig: $(cat /root/.kube/config | base64 -w 0) # pivot cluster kubeconfig base64
 
+frontend:
+  tls:
+    enabled: ${FRONTEND_TEST_TLS:-false}
+    secretName: frontend-test-tls
+
 # AgentEnv defaults to the local ServiceAccount identity when no explicit AK/SK
 # is supplied. The workspace labels are optional and only pair together. The
 # pool is the exclusive namespace set used by local dedicated_ns and AI working
@@ -494,6 +499,23 @@ check_chart_grants_warden_role ./rendered-manifests.yaml || exit 1
 if [ "${AGENTENV_ENABLE}" = "true" ]; then
   check_chart_provisions_agentenv_pool ./rendered-manifests.yaml \
     "${AGENTENV_LOCAL_NAMESPACE_POOL:-agentenv-isolated-0,agentenv-isolated-1}" || exit 1
+fi
+
+# The chart expects a pre-existing TLS Secret. Generate it only in the
+# explicit lab profile, and never carry private keys in a bundle or values.
+if [ "${FRONTEND_TEST_TLS:-false}" = true ] && [ "${FRONTEND_ENABLE}" = true ]; then
+  (
+    set -eo pipefail
+    kubectl get namespace "${INSTALL_NAMESPACE}" >/dev/null 2>&1 || kubectl create namespace "${INSTALL_NAMESPACE}"
+    if ! kubectl -n "${INSTALL_NAMESPACE}" get secret frontend-test-tls >/dev/null 2>&1; then
+      temp=$(mktemp -d)
+      trap 'rm -rf "$temp"' EXIT
+      openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=${IPADDR}" \
+        -addext "subjectAltName=IP:${IPADDR}" -keyout "$temp/key" -out "$temp/cert"
+      kubectl -n "${INSTALL_NAMESPACE}" create secret tls frontend-test-tls --cert="$temp/cert" --key="$temp/key"
+    fi
+  )
+  if [ "$?" -ne 0 ]; then exit 1; fi
 fi
 
 clog info "deploy kubecube"

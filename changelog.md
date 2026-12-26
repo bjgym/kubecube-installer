@@ -1,6 +1,9 @@
 # v1.4.0
 
 ## Feature
+- Add opt-in `K0S_ISOLATE_DNS_SEARCH` for wildcard host search domains and
+  `FRONTEND_TEST_TLS` for an isolated test console on HTTPS port 30444. The
+  self-signed IP certificate is generated on first install and lasts 30 days.
 - Bootstrap a new member's Helm-managed RBAC with Warden scaled to zero.
   The first release never embeds operator kubeconfigs. Start Warden only
   with scoped credentials. Propagate Helm errors through the offline entry.

@@ -61,6 +61,11 @@ check_metrics() {
   grep -q "metricServer: \"$1\"" render-values.yaml
 }
 check_metrics false
+K0S_CONFIG="$tmp/k0s.yaml"
+K0S_ISOLATE_DNS_SEARCH=true
+[[ "$(k0s_service_install)" == *"--resolv-conf=$tmp/pod-resolv.conf"* ]]
+if grep -Eq '^(search|domain) ' "$tmp/pod-resolv.conf"; then exit 1; fi
+K0S_ISOLATE_DNS_SEARCH=false
 K0S_HELM_METRICS_SERVER=true
 check_metrics true
 INSTALL_KUBECUBE_PIVOT=false

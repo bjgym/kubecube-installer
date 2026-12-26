@@ -288,6 +288,20 @@ EOF
 # traffic.
 function k0s_service_install() {
   local args=(--single --config "${K0S_CONFIG}")
+  if [ "${K0S_ISOLATE_DNS_SEARCH:-false}" = true ]; then
+    local input=/etc/resolv.conf output="${K0S_CONFIG%/*}/pod-resolv.conf"
+    if [ -s /run/systemd/resolve/resolv.conf ]; then
+      input=/run/systemd/resolve/resolv.conf
+    fi
+    # ClusterFirst adds the Kubernetes search list independently. A host
+    # wildcard search suffix would otherwise win before an ndots:5 lookup.
+    awk '$1=="nameserver" || $1=="options"' "${input}" > "${output}" || exit 1
+    if ! grep -q '^nameserver[[:space:]]' "${output}"; then
+      clog error "no nameservers for kubelet"
+      exit 1
+    fi
+    args+=("--kubelet-extra-args=--resolv-conf=${output}")
+  fi
   if [ "${CNI}" = "cilium" ] && [ "${CILIUM_KUBE_PROXY_REPLACEMENT}" = "true" ]; then
     args+=(--disable-components kube-proxy)
   fi
