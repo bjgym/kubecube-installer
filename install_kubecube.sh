@@ -269,6 +269,8 @@ function wait_platform_ready() {
 }
 
 render_values
+release_values=()
+if [[ -f ./release-1.1.42.yaml ]]; then release_values=(-f ./release-1.1.42.yaml); fi
 
 # Render once before installing. A chart that cannot render would fail the install anyway,
 # and a chart that renders without the warden's role installs a platform whose members
@@ -276,7 +278,7 @@ render_values
 # abnormal days later with nothing on the pivot to explain it. Both are cheaper to catch
 # here than after a fifteen-minute wait.
 clog info "checking the chart before installing it"
-if ! /usr/local/bin/helm template kubecube /etc/kubecube/kubecube-chart -n "${INSTALL_NAMESPACE}" -f ./render-values.yaml > ./rendered-manifests.yaml; then
+if ! /usr/local/bin/helm template kubecube /etc/kubecube/kubecube-chart -n "${INSTALL_NAMESPACE}" -f ./render-values.yaml "${release_values[@]}" > ./rendered-manifests.yaml; then
   clog error "the chart at /etc/kubecube/kubecube-chart does not render with this bundle's values"
   exit 1
 fi
@@ -286,7 +288,7 @@ clog info "deploy kubecube"
 # upgrade --install converges a rerun on the existing release and records each
 # revision for helm rollback; the chart preserves agentenv-secrets and the
 # workspace ownership through its lookup path.
-if ! /usr/local/bin/helm upgrade --install kubecube -n "${INSTALL_NAMESPACE}" --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml --wait --timeout 15m; then
+if ! /usr/local/bin/helm upgrade --install kubecube -n "${INSTALL_NAMESPACE}" --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml "${release_values[@]}" --wait --timeout 15m; then
   clog error "Helm upgrade failed. Inspect the last revision before retrying."
   /usr/local/bin/helm history kubecube -n "$INSTALL_NAMESPACE" --max 1
   exit 1

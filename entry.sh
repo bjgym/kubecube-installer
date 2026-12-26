@@ -191,6 +191,7 @@ fetch_component() {
 }
 
 preflight() (
+  local selected_chart=${KUBECUBE_LOCAL_CHART:-}
   local compact_dir=$1 config=$2
   [[ -r $config && -r $compact_dir/install-plan.sh && -r $compact_dir/utils.sh ]] || {
     echo 'Use a complete installer checkout or staged bundle with install.conf, install-plan.sh and utils.sh.' >&2
@@ -199,6 +200,7 @@ preflight() (
   source "$compact_dir/utils.sh" || exit 2
   source "$config" || exit 2
   source "$compact_dir/install-plan.sh" || exit 2
+  [[ ${KUBECUBE_LOCAL_CHART:-} == "$selected_chart" ]] || { echo "Export KUBECUBE_LOCAL_CHART in the shell before invoking entry.sh." >&2; exit 2; }
   echo "Configuration: $config"
   echo "Will update: $MANIFEST_BASE/manifests, $MANIFEST_BASE/kubecube-chart and installer binaries in /usr/local/bin"
   if [[ -f $BUNDLE_ENV ]]; then
@@ -206,9 +208,19 @@ preflight() (
     bundle_plan "$ENTRY_DIR" || exit $?
   fi
   if [[ ! -f $BUNDLE_ENV ]]; then
-    [[ -n ${KUBECUBE_VERSION:-} ]] || { echo 'Export KUBECUBE_VERSION for the chart, e.g. v1.8.' >&2; exit 2; }
-    [[ $KUBECUBE_VERSION =~ ^[A-Za-z0-9._-]+$ && ${INSTALLER_VERSION:-v1.3} =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'Check the installer and chart release names.' >&2; exit 2; }
-    echo "Installer=${INSTALLER_VERSION:-v1.3} Chart=$KUBECUBE_VERSION"
+    if [[ -n ${KUBECUBE_LOCAL_CHART:-} ]]; then
+      source "$compact_dir/release.sh" || exit 2
+      check_release "$KUBECUBE_LOCAL_CHART" "$compact_dir/release-1.1.42.yaml" || exit 2
+      [[ -n ${KUBECUBE_IMAGE_TAG:-} && -n ${KUBECUBE_VERSION:-} ]] || {
+        echo 'Export KUBECUBE_VERSION=1.1.42 KUBECUBE_IMAGE_TAG=v1.8.3 for the local release.' >&2
+        exit 2
+      }
+      echo "Installer=checkout Chart=$KUBECUBE_LOCAL_CHART"
+    else
+      [[ -n ${KUBECUBE_VERSION:-} ]] || { echo 'Set KUBECUBE_VERSION for the chart. Run bash entry.sh --check-release for the workspace mapping.' >&2; exit 2; }
+      [[ $KUBECUBE_VERSION =~ ^[A-Za-z0-9._-]+$ && ${INSTALLER_VERSION:-v1.3} =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'Check the installer and chart release names.' >&2; exit 2; }
+      echo "Installer=${INSTALLER_VERSION:-v1.3} Chart=$KUBECUBE_VERSION"
+    fi
   fi
   install_plan || exit $?
   env_check "${KUBERNETES_DISTRO:-kubeadm}"
@@ -217,8 +229,14 @@ preflight() (
 case "$#:${1:-}" in
   0:) ;;
   1:--check) ;;
-  1:--help|1:-h) echo 'Usage: bash entry.sh [--check]. --check reads trusted local configuration only. CUSTOMIZE=true stages files and pauses.'; exit 0 ;;
-  *) echo 'Usage: bash entry.sh [--check]' >&2; exit 2 ;;
+  1:--check-release)
+    source "$ENTRY_DIR/release.sh" || exit 2
+    chart=${KUBECUBE_LOCAL_CHART:-$ENTRY_DIR/../kubecube-chart}
+    check_release "$chart" "$ENTRY_DIR/release-1.1.42.yaml" || exit 2
+    printf 'export KUBECUBE_LOCAL_CHART=%q KUBECUBE_VERSION=1.1.42 KUBECUBE_IMAGE_TAG=v1.8.3\n' "$chart"
+    exit 0 ;;
+  1:--help|1:-h) echo 'Usage: bash entry.sh [--check | --check-release]. --check reads trusted local configuration. --check-release verifies the workspace chart and prints its version settings. CUSTOMIZE=true stages files and pauses.'; exit 0 ;;
+  *) echo 'Usage: bash entry.sh [--check | --check-release]' >&2; exit 2 ;;
 esac
 
 if [[ -f $BUNDLE_ENV ]]; then
@@ -231,20 +249,29 @@ if [[ -f $BUNDLE_ENV ]]; then
 else
   config="$MANIFEST_BASE/manifests/install.conf"
   [[ -r $config ]] || config="$ENTRY_DIR/install.conf"
+  if [[ -e $MANIFEST_BASE/manifests/release-1.1.42.yaml && -z ${KUBECUBE_LOCAL_CHART:-} && -z ${INSTALLER_VERSION:-} ]]; then
+    echo 'This host uses a workspace release. Run bash entry.sh --check-release and export the printed values, or explicitly set INSTALLER_VERSION to switch to archive mode.' >&2
+    exit 2
+  fi
   preflight "$ENTRY_DIR" "$config" || exit $?
   [[ ${1:-} != --check ]] || exit 0
-  : "${KUBECUBE_VERSION:?Set KUBECUBE_VERSION to the published chart release}"
-  installer_version=${INSTALLER_VERSION:-v1.3}
-  mkdir -p "$MANIFEST_BASE/down" "$MANIFEST_BASE/bin" || exit 1
-  fetch_component manifests "$installer_version" "https://kubecube.nos-eastchina1.126.net/kubecube-installer/release/$installer_version/manifests.tar.gz" install.sh || exit 1
-  if [[ $config == "$ENTRY_DIR/install.conf" ]]; then
-    cp -p "$config" "$MANIFEST_BASE/manifests/install.conf" || exit 1
+  if [[ -n ${KUBECUBE_LOCAL_CHART:-} ]]; then
+    source "$ENTRY_DIR/release.sh" || exit 2
+    stage_release "$KUBECUBE_LOCAL_CHART" "$ENTRY_DIR" "$config" "$MANIFEST_BASE" || exit $?
+  else
+    : "${KUBECUBE_VERSION:?Set KUBECUBE_VERSION to the published chart release}"
+    installer_version=${INSTALLER_VERSION:-v1.3}
+    mkdir -p "$MANIFEST_BASE/down" "$MANIFEST_BASE/bin" || exit 1
+    fetch_component manifests "$installer_version" "https://kubecube.nos-eastchina1.126.net/kubecube-installer/release/$installer_version/manifests.tar.gz" install.sh || exit 1
+    if [[ $config == "$ENTRY_DIR/install.conf" ]]; then
+      cp -p "$config" "$MANIFEST_BASE/manifests/install.conf" || exit 1
+    fi
+    # Use the same validated installer logic for fresh and resumed installs.
+    for name in install.sh install-plan.sh install_k8s.sh install_k0s.sh install_kubecube.sh install_member.sh utils.sh; do
+      cp "$ENTRY_DIR/$name" "$MANIFEST_BASE/manifests/$name" || exit 1
+    done
+    fetch_component kubecube-chart "$KUBECUBE_VERSION" "https://kubecube.nos-eastchina1.126.net/kubecube-chart/$KUBECUBE_VERSION/kubecube-chart.tar.gz" Chart.yaml || exit 1
   fi
-  # Use the same validated installer logic for fresh and resumed installs.
-  for name in install.sh install-plan.sh install_k8s.sh install_k0s.sh install_kubecube.sh install_member.sh utils.sh; do
-    cp "$ENTRY_DIR/$name" "$MANIFEST_BASE/manifests/$name" || exit 1
-  done
-  fetch_component kubecube-chart "$KUBECUBE_VERSION" "https://kubecube.nos-eastchina1.126.net/kubecube-chart/$KUBECUBE_VERSION/kubecube-chart.tar.gz" Chart.yaml || exit 1
 fi
 
 cd "$MANIFEST_BASE/manifests" || exit 1

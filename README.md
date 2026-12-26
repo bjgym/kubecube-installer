@@ -16,17 +16,42 @@ existing `/etc/kubecube/manifests/install.conf` takes precedence on a rerun.
 The default role installs the pivot. Set both role switches to false for
 a Kubernetes-only host. Never enable both switches.
 
+### Check the workspace release
+
+The current installer can take the chart directly from the sibling repository.
+From the installer checkout run the read-only release check first. It compares
+the exact chart metadata and all 28 component tags in [the release mapping](release-1.1.42.yaml)
+with `values.yaml` and the pre-pull inventory `images.list`. A missing mapping
+or version mismatch stops before staging. The check prints the export line.
+
 ```bash
-export INSTALLER_VERSION=v1.3 KUBECUBE_VERSION=v1.8
-export KUBECUBE_IMAGE_TAG='<published platform image tag for your chart>'
+bash ./entry.sh --check-release
+export KUBECUBE_LOCAL_CHART="$PWD/../kubecube-chart" KUBECUBE_VERSION=1.1.42 KUBECUBE_IMAGE_TAG=v1.8.3
 bash ./entry.sh --check
+# After checking reachability of the registry and all enabled images:
 bash ./entry.sh
 ```
 
-The example versions select the online installer and chart archives only.
-Use your release inventory to replace the placeholder with the platform
-tag present in your registry. There is no inferred online image tag.
-Local scripts in this checkout override the corresponding archive scripts.
+| Source | Installer | Chart version | appVersion | Cube | Warden and init |
+| --- | --- | --- | --- | --- | --- |
+| Workspace | This checkout | 1.1.42 | 1.8.2 | `cube:v1.8.3` | `warden:v1.8.2`, `warden-init:v1.8.2` |
+| Offline builder | Same checkout | Copied from the supplied chart | From that chart | `kubecube:$IMAGE_TAG` | `warden:$IMAGE_TAG`, init from `bundle.env` |
+
+The [Cube v1.8.3 release](https://github.com/kubecube-io/KubeCube/releases/tag/v1.8.3)
+and [v1.8.2 release](https://github.com/kubecube-io/KubeCube/releases/tag/v1.8.2)
+identify upstream revisions. The workspace mapping comes from the checked-out
+Chart. It is applied last for both pivot and member Helm commands. The registry
+must contain those exact references. The offline check does not test registry
+availability. The offline builder's default source label
+[v1.9.2](https://github.com/kubecube-io/KubeCube/releases/tag/v1.9.2) does not
+identify the chart or an online image. Run `bash hack/test-release.sh` to check
+the mapping against the sibling chart with Helm.
+
+For a separate published archive, leave `KUBECUBE_LOCAL_CHART` unset and set
+`INSTALLER_VERSION`, `KUBECUBE_VERSION` and `KUBECUBE_IMAGE_TAG` from that
+distribution. The historical `v1.3` installer and `v1.8` chart URLs alone do
+not establish a compatible image set. Local scripts in this checkout override
+the corresponding archive scripts.
 The offline builder uses `IMAGE_TAG` (default `KUBECUBE_VERSION-BUILD_DATE-ARCH`)
 and writes that value into the bundle. `--check` prints the effective role,
 network and paths without staging or downloading. `CUSTOMIZE=true bash

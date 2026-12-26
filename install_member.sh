@@ -292,10 +292,12 @@ untaint_single_node "${MEMBER_KUBECONFIG}"
 open_member_apiserver
 
 render_values "${MEMBER_KUBECONFIG}" "${PIVOT_KUBECONFIG}"
+release_values=()
+if [[ -f ./release-1.1.42.yaml ]]; then release_values=(-f ./release-1.1.42.yaml); fi
 
 clog info "deploy the member side as ${MEMBER_CLUSTER_NAME}, registering with ${PIVOT_CUBE_HOST}"
 KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
-  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m || exit 1
+  /etc/kubecube/kubecube-chart -f ./member-values.yaml "${release_values[@]}" --wait --timeout 15m || exit 1
 
 # The scoped credentials, now that the chart has created the ServiceAccounts and
 # the roles they are for.
@@ -327,7 +329,7 @@ fi
 render_values "${member_agent_kubeconfig}" "${pivot_agent_kubeconfig}"
 clog info "re-deploy the member side with the scoped credentials"
 KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
-  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m || exit 1
+  /etc/kubecube/kubecube-chart -f ./member-values.yaml "${release_values[@]}" --wait --timeout 15m || exit 1
 
 # The kubeconfigs live in a Secret, and a Secret change does not roll a
 # Deployment. The warden reads both files once at startup, so without this it
