@@ -41,6 +41,15 @@ misconfiguration fails visibly at seed rather than silently opening the tenant
 boundary. No cluster network is hardcoded, and a deployment without the pool
 renders the variable nowhere. See the [chart README](https://github.com/kubecube-io/kubecube-chart) for what each key adds. The platform is installed with `helm upgrade --install`, so a rerun converges and `helm rollback` has the earlier revisions.
 
+The monitoring addon's Alertmanager secret hook uses a kubectl-tools image whose
+architecture must match the node. `install_kubecube.sh` renders
+`global.images.kubectlTools` from `KUBECUBE_KUBECTL_TOOLS_IMAGE` (a full
+reference) or `KUBECUBE_KUBECTL_TOOLS_REGISTRY`, `KUBECUBE_KUBECTL_TOOLS_PROJECT`
+and `KUBECUBE_KUBECTL_TOOLS_TAG`. With none set, an amd64 install uses the
+published `docker.io/kubecube/kubectl-tools:1.21.0`; an arm64 offline install
+uses the bundle's image registry/project and `bundle.env` image tag, so the
+bundle's arm64 image is what the hook pulls.
+
 ## Quick start
 
 set version

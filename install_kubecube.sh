@@ -243,6 +243,33 @@ function render_values() {
   fi
   local agentenv_tool_import_claim="${AGENTENV_TOOL_IMPORT_CLAIM:-${KUBECUBE_AGENTENV_TOOL_IMPORT_CLAIM:-}}"
   local agentenv_tool_import_file="${AGENTENV_TOOL_IMPORT_FILE:-${KUBECUBE_AGENTENV_TOOL_IMPORT_FILE:-}}"
+  # The monitoring addon's Alertmanager secret hook uses a kubectl-tools image
+  # whose architecture must match the node. The chart default is the published
+  # amd64 image. An arm64 bundle defaults to the bundle's own image prefix and
+  # tag; a full reference or registry/project/tag can override either.
+  local kubectl_tools_arch="${ARCH:-}"
+  if [ -z "${kubectl_tools_arch}" ]; then
+    case "$(uname -m)" in
+      aarch64 | arm64) kubectl_tools_arch="arm64" ;;
+      *) kubectl_tools_arch="amd64" ;;
+    esac
+  fi
+  local kubectl_tools_image="${KUBECUBE_KUBECTL_TOOLS_IMAGE:-}"
+  if [ -z "${kubectl_tools_image}" ]; then
+    local kubectl_tools_registry="${KUBECUBE_KUBECTL_TOOLS_REGISTRY:-}"
+    local kubectl_tools_project="${KUBECUBE_KUBECTL_TOOLS_PROJECT:-}"
+    local kubectl_tools_tag="${KUBECUBE_KUBECTL_TOOLS_TAG:-}"
+    if [ "${kubectl_tools_arch}" = "arm64" ]; then
+      kubectl_tools_registry="${kubectl_tools_registry:-${KUBECUBE_IMAGE_REGISTRY}}"
+      kubectl_tools_project="${kubectl_tools_project:-${KUBECUBE_IMAGE_PROJECT}}"
+      kubectl_tools_tag="${kubectl_tools_tag:-${KUBECUBE_IMAGE_TAG}}"
+    else
+      kubectl_tools_registry="${kubectl_tools_registry:-docker.io}"
+      kubectl_tools_project="${kubectl_tools_project:-kubecube}"
+      kubectl_tools_tag="${kubectl_tools_tag:-1.21.0}"
+    fi
+    kubectl_tools_image="${kubectl_tools_registry}/${kubectl_tools_project}/kubectl-tools:${kubectl_tools_tag}"
+  fi
 
   # Ingress is optional and is not part of the offline bundle: its arm64 images are not
   # obtainable from this network or from the project's registry, so the subchart would
@@ -306,6 +333,8 @@ global:
     metricsServer: ${KUBECUBE_METRICS_SERVER_IMAGE:-${metrics_server_image}}
     cfssl: cfssl:${KUBECUBE_CFSSL_TAG:-${KUBECUBE_IMAGE_TAG}}
     kubectl: bitnami-kubectl:${KUBECUBE_BITNAMI_KUBECTL_TAG:-${KUBECUBE_IMAGE_TAG}}
+    # Monitoring addon Alertmanager secret hook (arch-matched kubectl-tools).
+    kubectlTools: ${kubectl_tools_image}
 
   # the pre-install job mints the platform's TLS material with the bundled
   # cfssl image.

@@ -158,6 +158,7 @@ check_render() { # label csv
   # is also how an operator writes a custom pool on the command line.
   if ! helm template "${RELEASE}" "${CHART}" -n "${INSTALL_NS}" \
     --set-string global.componentsEnable.agentenv=true \
+    --set agentenv.cubeServiceAccount.create=false \
     --set-string "agentenv.local.namespacePool={${csv}}" > "${out}" 2> "${out}.err"; then
     fail "${label}: the chart does not render it"
     sed -e 's/^/       /' "${out}.err" >&2
@@ -251,6 +252,7 @@ check_absent 'explicit AK/SK' \
   --set-string agentenv.cubeServiceAccount.secretKey=sk-test
 check_absent 'agentenv.local.enabled=false' \
   --set-string global.componentsEnable.agentenv=true \
+  --set agentenv.cubeServiceAccount.create=false \
   --set-string agentenv.local.enabled=false
 check_absent 'the component switched off' \
   --set-string global.componentsEnable.agentenv=false

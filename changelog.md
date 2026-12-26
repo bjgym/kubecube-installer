@@ -1,6 +1,14 @@
 # v1.4.0
 
 ## Feature
+- render the monitoring Alertmanager secret-hook image for the target
+  architecture through `global.images.kubectlTools`: an amd64 install keeps the
+  published `docker.io/kubecube/kubectl-tools:1.21.0`, while an arm64 offline
+  install defaults to the bundle's registry/project and image tag (for example
+  `docker-hub.gitee.work/gitee-test/kubectl-tools:v1.9.2-20261226-arm64`).
+  `KUBECUBE_KUBECTL_TOOLS_IMAGE`, or the registry/project/tag settings, override
+  any part explicitly; the chart splits the reference into the addon's
+  repository and tag.
 - carry the AgentEnv exclusive namespace pool in the one-click flow:
   `AGENTENV_LOCAL_NAMESPACE_POOL` (comma-separated, default
   `agentenv-isolated-0,agentenv-isolated-1`) is rendered into

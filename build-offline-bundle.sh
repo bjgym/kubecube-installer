@@ -384,6 +384,31 @@ function tag_for() {
   esac
 }
 
+# kubectl_tools_image_ref is the monitoring hook image the bundle and the
+# installer agree on. It mirrors install_kubecube.sh: a full reference wins,
+# otherwise registry/project/tag are combined; the amd64 default stays the
+# published Docker Hub image while an arm64 bundle defaults to this bundle's
+# registry/project and image tag.
+function kubectl_tools_image_ref() {
+  if [ -n "${KUBECUBE_KUBECTL_TOOLS_IMAGE:-}" ]; then
+    printf '%s\n' "${KUBECUBE_KUBECTL_TOOLS_IMAGE}"
+    return 0
+  fi
+  local registry="${KUBECUBE_KUBECTL_TOOLS_REGISTRY:-}"
+  local project="${KUBECUBE_KUBECTL_TOOLS_PROJECT:-}"
+  local tag="${KUBECUBE_KUBECTL_TOOLS_TAG:-}"
+  if [ "${ARCH}" = "arm64" ]; then
+    registry="${registry:-${IMAGE_REGISTRY}}"
+    project="${project:-${IMAGE_PROJECT}}"
+    tag="${tag:-${IMAGE_TAG}}"
+  else
+    registry="${registry:-docker.io}"
+    project="${project:-kubecube}"
+    tag="${tag:-1.21.0}"
+  fi
+  printf '%s/%s/kubectl-tools:%s\n' "${registry}" "${project}" "${tag}"
+}
+
 function stage_optional_image() {
   local target=$1
   shift
@@ -1168,6 +1193,17 @@ function save_images() {
   # archive.
   if [ "${FRONTEND_ENABLE}" = "true" ]; then
     platform_images+=("${IMAGE_REGISTRY}/${IMAGE_PROJECT}/frontend:$(tag_for frontend)")
+  fi
+
+  # The monitoring addon's Alertmanager secret hook. On arm64 this is the
+  # project's arm64 kubectl-tools image (built by C); amd64 keeps the published
+  # Docker Hub one. Only staged when present, like the other optional images.
+  local kubectl_tools_image
+  kubectl_tools_image=$(kubectl_tools_image_ref)
+  if docker image inspect "${kubectl_tools_image}" > /dev/null 2>&1; then
+    platform_images+=("${kubectl_tools_image}")
+  else
+    warn "monitoring hook image ${kubectl_tools_image} not present locally; skipping"
   fi
 
   local optional_platform_images=(
