@@ -29,6 +29,9 @@ grep -q 'existing configuration' stage/manifests/install.conf
 stage_release "$chart" "$src" "$PWD/stage/manifests/install.conf" "$PWD/stage"
 [[ $(grep -c '^KUBECUBE_IMAGE_TAG=' stage/manifests/install.conf) == 1 ]]
 test -d stage/manifests/cni
+INSTALL_KUBERNETES=true KUBERNETES_DISTRO=kubeadm KUBERNETES_VERSION=1.23.5 check_kubeadm_inventory "$PWD/stage/manifests"
+INSTALL_KUBERNETES=true KUBERNETES_DISTRO=kubeadm KUBERNETES_VERSION=0.0.0 reject check_kubeadm_inventory "$PWD/stage/manifests"
+grep -q 'pre-pull inventory' result
 test -s stage/manifests/install.sh
 chart="$PWD/stage/kubecube-chart"
 lock="$PWD/stage/manifests/release-1.1.42.yaml"

@@ -211,6 +211,7 @@ preflight() (
     if [[ -n ${KUBECUBE_LOCAL_CHART:-} ]]; then
       source "$compact_dir/release.sh" || exit 2
       check_release "$KUBECUBE_LOCAL_CHART" "$compact_dir/release-1.1.42.yaml" || exit 2
+      check_kubeadm_inventory "$compact_dir" || exit 2
       [[ -n ${KUBECUBE_IMAGE_TAG:-} && -n ${KUBECUBE_VERSION:-} ]] || {
         echo 'Export KUBECUBE_VERSION=1.1.42 KUBECUBE_IMAGE_TAG=v1.8.3 for the local release.' >&2
         exit 2

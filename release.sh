@@ -53,13 +53,22 @@ check_release() {
   echo 'Verified local chart 1.1.42 (appVersion 1.8.2), cube:v1.8.3, warden:v1.8.2 and 28 image mappings. No registry checks were made.'
 }
 
+check_kubeadm_inventory() {
+  [[ ${INSTALL_KUBERNETES:-false} == true && ${KUBERNETES_DISTRO:-kubeadm} == kubeadm ]] || return 0
+  local inventory="$1/images/k8s/v${KUBERNETES_VERSION:-}/images.list"
+  if [[ ! -s $inventory ]]; then
+    echo "Missing kubeadm pre-pull inventory $inventory. Choose a KUBERNETES_VERSION listed under images/k8s." >&2
+    return 2
+  fi
+}
+
 stage_release() {
   local chart=$1 installer=$2 config=$3 root=$4 temp part
   mkdir -p "$root/down" "$root/bin" || return 1
   temp=$(mktemp -d "$root/.release.XXXXXX") || return 1
   mkdir "$temp/manifests" "$temp/kubecube-chart" || return 1
   cp -a "$chart"/{Chart.yaml,values.yaml,images.list,charts,templates,crds} "$temp/kubecube-chart/" || return 1
-  cp -a "$installer"/{install*.sh,utils.sh,release.sh,release-1.1.42.yaml,cni,kubeadm} "$temp/manifests/" || return 1
+  cp -a "$installer"/{install*.sh,utils.sh,release.sh,release-1.1.42.yaml,cni,kubeadm,images} "$temp/manifests/" || return 1
   cp -p "$config" "$temp/manifests/install.conf" || return 1
   check_release "$temp/kubecube-chart" "$temp/manifests/release-1.1.42.yaml" || return 2
   printf '%s\n' 1.1.42 > "$temp/manifests/.workspace-release" || return 1

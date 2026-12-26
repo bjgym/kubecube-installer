@@ -14,6 +14,7 @@ workspace_release_values() {
   fi
   source "$root/manifests/release.sh" || return 2
   check_release "$root/kubecube-chart" "$root/manifests/release-1.1.42.yaml" || return 2
+  check_kubeadm_inventory "$root/manifests" || return 2
   release_values=(-f "$root/manifests/release-1.1.42.yaml")
 }
 
