@@ -302,11 +302,9 @@ global:
     wardenInit: warden-init:${KUBECUBE_WARDEN_INIT_TAG:-${KUBECUBE_IMAGE_TAG}}
     audit: audit:${KUBECUBE_AUDIT_TAG:-${KUBECUBE_IMAGE_TAG}}
     webconsole: webconsole:${KUBECUBE_WEBCONSOLE_TAG:-${KUBECUBE_IMAGE_TAG}}
-    # The MCP server image is in the bundle but the component stays off: its
-    # entry point needs a token secret and the frontend proxy, which the chart
-    # only renders together. An operator turns it on with
-    # --set-string global.componentsEnable.mcp=true after installing the chart;
-    # the image is here so that switch needs no registry.
+    # The MCP server image is carried even when the component is off. Its entry
+    # point needs the token secret and frontend proxy the chart renders with it;
+    # the image is here so that enabling it through MCP_ENABLE needs no registry.
     mcp: mcp:${KUBECUBE_IMAGE_TAG}
     # The network-management component is optional, but its image is carried
     # so the switch below needs no registry.
@@ -365,9 +363,11 @@ global:
     webconsole: "true"
     cloudshell: "${CLOUDSHELL_ENABLE}"
     frontend: "${FRONTEND_ENABLE}"
-    # Default off, like the chart default it overrides; the offline bundle does
-    # carry the image (see images.mcp above), so turning it on needs no network.
-    mcp: "false"
+    # Explicit switch from install.conf. Off by default like the chart; the
+    # bundle carries the image (see images.mcp), so enabling it needs no network.
+    # This only sets componentsEnable.mcp: /mcp keeps its session-token
+    # authentication and /mcp/platform keeps its platform authorization.
+    mcp: "${MCP_ENABLE:-false}"
     netmgmt: "${NETMGMT_ENABLE:-false}"
     agentenv: "${AGENTENV_ENABLE:-false}"
 
