@@ -1385,6 +1385,15 @@ EOF
 CLOUDSHELL_ENABLE="true"
 FRONTEND_ENABLE="${FRONTEND_ENABLE}"
 AGENTENV_ENABLE="${AGENTENV_ENABLE}"
+# The exclusive local namespace pool for dedicated_ns and AI working
+# environments travels with the bundle: the chart pre-provisions every listed
+# namespace, and an offline target has no registry to fall back on. A bundle
+# built with the component off still records the default, so an operator can
+# turn agentenv on later and get a pool without rebuilding the bundle.
+AGENTENV_LOCAL_NAMESPACE_POOL="${AGENTENV_LOCAL_NAMESPACE_POOL}"
+# The control-plane Pod Proxy source travels with the bundle: an offline target
+# still resolves it from its own nodes unless the operator pinned it here.
+AGENTENV_POOL_PROXY_SOURCE_CIDRS="${AGENTENV_POOL_PROXY_SOURCE_CIDRS:-}"
 
 # Ingress stays disabled by default for compatibility with existing bundles.
 # The controller and certgen are staged when their upstream images are reachable,
@@ -1495,6 +1504,8 @@ function repack_installer_only() {
   check_repack_value "${conf}" CLOUDSHELL_ENABLE "${CLOUDSHELL_ENABLE}"
   check_repack_value "${conf}" FRONTEND_ENABLE "${FRONTEND_ENABLE}"
   check_repack_value "${conf}" AGENTENV_ENABLE "${AGENTENV_ENABLE}"
+  check_repack_value "${conf}" AGENTENV_LOCAL_NAMESPACE_POOL "${AGENTENV_LOCAL_NAMESPACE_POOL}"
+  check_repack_value "${conf}" AGENTENV_POOL_PROXY_SOURCE_CIDRS "${AGENTENV_POOL_PROXY_SOURCE_CIDRS:-}"
   check_repack_value "${conf}" INGRESS_CONTROLLER_ENABLE "false"
   check_repack_value "${conf}" INSTALL_KUBECUBE_PIVOT "${expected_pivot}"
   check_repack_value "${conf}" NODE_MODE "${NODE_MODE}"

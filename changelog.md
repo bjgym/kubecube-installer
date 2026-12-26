@@ -1,6 +1,43 @@
 # v1.4.0
 
 ## Feature
+- carry the AgentEnv exclusive namespace pool in the one-click flow:
+  `AGENTENV_LOCAL_NAMESPACE_POOL` (comma-separated, default
+  `agentenv-isolated-0,agentenv-isolated-1`) is rendered into
+  `agentenv.local.namespacePool`, so an install pre-provisions each namespace
+  with its own namespaced RoleBinding, quota, limit range and isolation policy
+  and hands the backend the same names as `AGENTENV_LOCAL_NAMESPACE_POOL`. The
+  installer validates the list before rendering — a duplicate name, an empty
+  entry, the shared `agentenv-workloads` workspace or an illegal DNS name stops
+  the install in the first second with a message naming the setting, instead of
+  failing at the first environment create after a fifteen-minute install — and
+  then checks the rendered output really carries every configured namespace
+  (see `check_chart_provisions_agentenv_pool`). `build-offline-bundle.sh`
+  writes the pool into the bundle's `install.conf` and `repack` mode refuses to
+  repack over a bundle built with a different one, so the value a bundle
+  installs with is visible before the target is touched. `hack/verify-agentenv-pool.sh`
+  proves the format translation, the refusals, the rendered pool and the
+  absence of a pool outside local mode, offline
+- resolve the apiserver Pod Proxy source for the pool: a pooled environment's
+  per-environment policy admits envd (18080) and noVNC (6080) only from the
+  control-plane addresses the kube-apiserver's `hostNetwork` Pod Proxy connects
+  from, because no namespace or pod selector can name it. The installer reads
+  every control-plane node's `InternalIP` as `/32` from the cluster it just
+  built and renders `agentenv.local.pool.proxySourceCIDRs`, which reaches the
+  backend as `AGENTENV_POOL_PROXY_SOURCE_CIDRS`;
+  `AGENTENV_POOL_PROXY_SOURCE_CIDRS` in `install.conf` overrides it for an
+  apiserver reached through another address, and both travel with the offline
+  bundle and are compared in repack mode. An unresolved list renders nothing, so
+  the chart keeps envd closed instead of opening it to every source: a failed
+  seed is visible, a port-only rule is a silent hole. Nothing is hardcoded, the
+  worker nodes are never included, and a deployment without the pool renders no
+  variable. Detection does not assume the node IP: on a Calico IPIP pivot the
+  apiserver is hostNetwork on the master's node IP but reaches Pods on another
+  node through `tunl0` with that tunnel's own source address, so a policy naming
+  the node IP blocks the Pod Proxy and the environment's seed never runs. The
+  installer asks the kernel (`ip route get`) on the control-plane node which
+  source it would pick and falls back to the node's `InternalIP` only when no
+  tunnel is in play.
 - wire the AgentEnv local identity defaults into the pivot values: render the
   full AgentEnv image set (`agentenvPostgres`, `agentenvCoreDNS`,
   `agentenvGit`, `agentenvSocat`, `pipelineScript`, `pipelineBuilder`,
