@@ -34,8 +34,19 @@ KUBECUBE_IMAGE_TAG=test
 check 0 install_plan
 grep -q '192.0.2.1 (first host' output
 KUBERNETES_BIND_ADDRESS=192.0.3.1
-check 0 install_plan
+MASTER_IP=192.0.3.2 CONTROL_PLANE_ENDPOINT=vip.example:8443 check 0 install_plan
 grep -q '192.0.3.1 (KUBERNETES' output
+grep -q 'API=192.0.3.1:6443' output
+# Render only the actual provider's YAML into this temporary directory.
+(
+  IPADDR=192.0.2.1 OFFLINE_BUNDLE_DIR=. CILIUM_KUBE_PROXY_REPLACEMENT=true
+  source <(sed -n '/^IPADDR=/,/^CILIUM_CHART_DIR=/p; /^function k0s_config_render()/,/^}/p' install_k0s.sh)
+  mkdir() { :; }
+  K0S_BIN=true K0S_CONFIG=cluster.yaml
+  k0s_config_render
+  grep -q '^    address: 192.0.3.1$' cluster.yaml
+  grep -q '^      - 192.0.3.1$' cluster.yaml
+)
 POD_CIDR=192.0.3.0/24 check 1 install_plan
 grep -q '192.0.3.1' output
 NODE_MODE=node-join-master check 2 install_plan
@@ -47,9 +58,14 @@ grep -q Role=member output
 KUBERNETES_DISTRO=kubeadm CNI=calico NODE_MODE=node-join-master CONTAINER_RUNTIME=containerd
 MASTER_IP=192.0.3.2 SSH_PORT=22 SSH_USER=user ACCESS_PRIVATE_KEY_PATH=''
 check 2 install_plan
-ACCESS_PASSWORD=private-value PRE_DOWNLOAD=true check 0 install_plan
+ACCESS_PASSWORD=private-value PRE_DOWNLOAD=true CONTROL_PLANE_ENDPOINT=vip.example:8443 check 0 install_plan
 grep -q 'Download only' output
+grep -q 'API=192.0.3.2:6443' output
 ! grep -q private-value output
+NODE_MODE=control-plane-master CONTROL_PLANE_ENDPOINT=vip.example:8443 check 0 install_plan
+grep -q 'API=vip.example:8443' output
+NODE_MODE=control-plane-master CONTROL_PLANE_ENDPOINT=vip.example check 0 install_plan
+grep -q 'API=vip.example:6443' output
 echo 'PASS role, network, CIDR conflict, join and download plans'
 
 mkdir -p bundle/{manifests,bin,charts/kubecube-chart}

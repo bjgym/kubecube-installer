@@ -2,7 +2,7 @@
 # Shared by the entry preflight and the staged installer.
 install_plan() {
   local role=cluster source=explicit address_source=KUBERNETES_BIND_ADDRESS
-  local endpoint=${CONTROL_PLANE_ENDPOINT:-${MASTER_IP:-}} bind=${KUBERNETES_BIND_ADDRESS:-}
+  local endpoint=existing-kubeconfig bind=${KUBERNETES_BIND_ADDRESS:-}
   case "${INSTALL_KUBECUBE_PIVOT:-false}:${INSTALL_KUBECUBE_MEMBER:-false}" in
     true:false) role=pivot ;;
     false:true) role=member ;;
@@ -21,8 +21,17 @@ install_plan() {
     bind=$(hostname -I 2>/dev/null | awk '{print $1}')
     address_source='first host address'
   fi
+  if [[ ${INSTALL_KUBERNETES:-false} == true ]]; then
+    case "${KUBERNETES_DISTRO:-kubeadm}:${NODE_MODE:-}" in
+      kubeadm:node-join-*) endpoint="${MASTER_IP:-unresolved}:6443" ;;
+      kubeadm:*)
+        endpoint=${CONTROL_PLANE_ENDPOINT:-${bind:-unresolved}}
+        if [[ $endpoint != *:* ]]; then endpoint+=:6443; fi ;;
+      k0s:*) endpoint="${bind:-unresolved}:6443" ;;
+    esac
+  fi
   echo "Role=$role namespace=${INSTALL_NAMESPACE:-kubecube-system} image=${KUBECUBE_IMAGE_TAG:-unset} chart=${KUBECUBE_VERSION:-bundled}"
-  echo "Bind=${bind:-unresolved} ($address_source) API=${endpoint:-${bind:-unresolved}:6443} member-callback=${PIVOT_CUBE_HOST:-none}"
+  echo "Bind=${bind:-unresolved} ($address_source) API=$endpoint member-callback=${PIVOT_CUBE_HOST:-none}"
   [[ ${INSTALL_KUBERNETES:-false} == true ]] || return 0
   [[ -n ${KUBERNETES_DISTRO:-} ]] || source='legacy fallback'
   local distro=${KUBERNETES_DISTRO:-kubeadm}

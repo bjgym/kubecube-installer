@@ -27,6 +27,10 @@
 source /etc/kubecube/manifests/utils.sh
 source /etc/kubecube/manifests/install.conf
 
+# This provider runs in its own shell. utils.sh detects the first address
+# again, so apply the same explicit NIC choice as the preview and chart.
+IPADDR=${KUBERNETES_BIND_ADDRESS:-$IPADDR}
+
 K0S_BIN="/usr/local/bin/k0s"
 K0S_CONFIG="/etc/k0s/k0s.yaml"
 K0S_API_PORT="6443"
@@ -261,6 +265,7 @@ metadata:
   name: k0s
 spec:
   api:
+    address: ${IPADDR}
     port: ${K0S_API_PORT}
     sans:
       - ${IPADDR}
