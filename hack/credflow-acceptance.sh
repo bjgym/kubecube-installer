@@ -49,7 +49,7 @@ ADMIN_PASS=${ADMIN_PASS:-}
 CLUSTER=${CLUSTER:-}
 TENANT=${TENANT:-}
 PROJECT=${PROJECT:-}
-NS=${NS:-credflow-$(date +%s)-$}
+NS=${NS:-credflow-$(date +%s)-$$}
 CLEANUP=${CLEANUP:-1}
 
 out_dir=${TMPDIR:-/tmp}

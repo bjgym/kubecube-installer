@@ -187,7 +187,8 @@ for distro in k0s kubeadm; do
     grep -q "$n check" output
   done
 done
-check 2 bash credflow-acceptance.sh
+NS= check 2 bash credflow-acceptance.sh
+grep -Eq '^Create namespace=credflow-[0-9]+-[0-9]+ ' output
 grep -q -- --write output
 # Only substitute scripts below can be called by the wrapper.
 echo 'echo "$1" >>calls' >block-egress.sh
