@@ -2,8 +2,21 @@
 
 set -o nounset
 set -o pipefail
+shopt -u nocasematch
 
-OPT=$1
+function usage() {
+  printf '%s\n' 'Usage: bash cleanup.sh <kubecube|k8s|docker|containerd|all>
+       bash cleanup.sh -h | --help
+
+Choose exactly one target. Uninstall starts immediately.
+  kubecube    Remove the platform, Cluster objects and platform CRDs.
+  k8s         Reset kubeadm and remove Kubernetes data, networking and tools.
+  docker      Remove Docker, its data and cri-dockerd.
+  containerd  Remove containerd, its tools and CNI files.
+  all         Run all four uninstallers and remove /etc/kubecube last.
+
+Individual targets keep /etc/kubecube. Help makes no changes.'
+}
 
 function kubecube_uninstall() {
   clog info "uninstalling kubecube"
@@ -25,15 +38,11 @@ function kubecube_uninstall() {
   clog debug "delete the platform's CRDs"
   kubectl get crd -o name 2>/dev/null | grep -e kubecube.io | xargs -r kubectl delete --ignore-not-found --wait=false || true
 
-  # /etc/kubecube is deleted in main(), after kubernetes_uninstall has read the
-  # cluster's networks from it. Deleting it here meant a second teardown found no
-  # conf, fell back to the defaults, and left the previous cluster's firewall rules
-  # in place — which is exactly what a teardown of a custom-network cluster hit.
-
   clog info "kubecube uninstall success"
 }
 
 function kubernetes_uninstall() {
+  read_cluster_networks
   clog info "uninstalling kubernetes"
 
   # -f, because kubeadm asks for a confirmation and a script has nobody to answer
@@ -184,10 +193,8 @@ function clog() {
   esac
 }
 
-function main() {
-  # Read the cluster's networks before kubecube_uninstall deletes /etc/kubecube: the
-  # CNI cleanup needs the networks the installer configured, and their defaults are
-  # not what every cluster uses.
+function read_cluster_networks() {
+  # The CNI cleanup needs the networks configured at installation time.
   NET_POD_CIDR=""
   NET_SERVICE_CIDR=""
   if [ -f /etc/kubecube/manifests/install.conf ]; then
@@ -199,32 +206,39 @@ function main() {
   fi
   NET_POD_CIDR=${NET_POD_CIDR:-10.244.0.0/16}
   NET_SERVICE_CIDR=${NET_SERVICE_CIDR:-10.96.0.0/12}
+}
 
-  case ${OPT} in
-    "kubecube") kubecube_uninstall
-    ;;
-    "k8s") kubernetes_uninstall
-    ;;
-    "docker") docker_uninstall
-    cri_dockerd_uninstall
-    ;;
-    "containerd") containerd_uninstall
-    ;;
-    "all")
+function main() {
+  if [[ $# -ne 1 ]]; then
+    echo "Expected exactly one uninstall target." >&2
+    usage >&2
+    return 2
+  fi
+
+  case "$1" in
+    -h|--help) usage ;;
+    kubecube) kubecube_uninstall ;;
+    k8s) kubernetes_uninstall ;;
+    docker)
+      docker_uninstall
+      cri_dockerd_uninstall
+      ;;
+    containerd) containerd_uninstall ;;
+    all)
       kubecube_uninstall
       kubernetes_uninstall
       docker_uninstall
       containerd_uninstall
       cri_dockerd_uninstall
-    ;;
+      # Keep the network settings available until cluster cleanup has finished.
+      rm -rf /etc/kubecube
+      ;;
     *)
-      echo "unknown params, only support: 'kubecube','k8s','docker','containerd','all'"
-    ;;
+      printf 'Unknown uninstall target: %s\n' "$1" >&2
+      usage >&2
+      return 2
+      ;;
   esac
-
-  # Delete the installer's own configuration only after the uninstallers have read
-  # what they need from it — kubernetes_uninstall reads the cluster's networks there.
-  rm -rf /etc/kubecube
 }
 
-main
+main "$@"

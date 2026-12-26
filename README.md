@@ -103,13 +103,29 @@ makes it a member: the warden dials the pivot instead of an in-cluster service,
 and registers itself (`wardenRegisterModeEnable` is on by default), so nothing is
 pushed into the member from the pivot.
 
-## Clean UP
+## Uninstall
+
+Use the `cleanup.sh` from this checkout. Older copies can delete
+`/etc/kubecube` even on invalid input. Check the host, the active Kubernetes
+context and your backups before choosing a target. **Uninstall starts immediately.**
 
 ```bash
-curl -o cleanup.sh https://kubecube.nos-eastchina1.126.net/hack/cleanup.sh
+bash ./cleanup.sh --help
 ```
 
-```bash
-# params can be: 'kubecube','k8s','docker','containerd','all'
-/bin/bash cleanup.sh all
-```
+Pass exactly one target to `bash ./cleanup.sh`.
+
+| Target | Scope |
+|---|---|
+| `kubecube` | Platform release in `kubecube-system`, platform namespaces, Cluster objects, webhooks and platform CRDs |
+| `k8s` | kubeadm reset, Kubernetes data and binaries, kubelet and network cleanup. This does not reset k0s. |
+| `docker` | Docker service, data, binaries and cri-dockerd |
+| `containerd` | containerd service, tools, configuration and CNI files |
+| `all` | All four operations above, then deletion of `/etc/kubecube` |
+
+The four individual targets preserve `/etc/kubecube` for subsequent operations.
+`-h` and `--help` alone exit with status 0. Missing, empty, extra or unknown
+arguments exit with status 2. Neither help nor invalid input starts an uninstall.
+
+Run `bash hack/test-cleanup.sh` to check argument handling and target selection
+with a temporary configuration and command stubs. It requires no cluster or root access.
