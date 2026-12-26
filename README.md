@@ -70,6 +70,15 @@ curl -fsSL https://kubecube.nos-eastchina1.126.net/kubecube-installer/release/v1
 export CUSTOMIZE="true";curl -fsSL https://kubecube.nos-eastchina1.126.net/kubecube-installer/release/v1.3/entry.sh | bash
 ```
 
+### Metrics on k0s
+
+By default k0s owns metrics-server. For a new pivot with
+`METRIC_SERVER_ENABLE="true"`, set `K0S_HELM_METRICS_SERVER="true"` in the
+bundle's `install.conf` before running `entry.sh`. The controller then skips
+its built-in metrics-server and Helm installs the subchart. Keep the setting
+unchanged on existing clusters to avoid conflicting ownership. A cluster-only
+installation retains the built-in provider.
+
 ### Offline install
 
 The offline path carries everything the install needs, so the target machine

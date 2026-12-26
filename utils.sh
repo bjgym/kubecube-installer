@@ -12,6 +12,13 @@ DISK_INFO=$(df -h |grep -w "/" |awk '{print "disk total:",$1,$2}')
 DISK_Avail=$(df -h |grep -w "/" |awk '{print "disk available:",$1,$4}')
 LOAD_INFO=$(uptime |awk '{print "CPU load: "$(NF-2),$(NF-1),$NF}'|sed 's/\,//g')
 
+# Use the same ownership decision when setting up k0s and rendering the chart.
+function k0s_helm_metrics_enabled() {
+  [[ "${K0S_HELM_METRICS_SERVER:-false}" == true &&
+     "${INSTALL_KUBECUBE_PIVOT:-false}" == true &&
+     "${METRIC_SERVER_ENABLE:-false}" == true ]]
+}
+
 # system_info inspect current machine
 function system_info () {
   echo -e "\033[32m-------------System Infomation-------------\033[0m"
