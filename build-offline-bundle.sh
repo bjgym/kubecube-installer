@@ -596,10 +596,18 @@ function thin_image() {
   local binary=$2
   local context=$3
   local tag=${4:-${IMAGE_TAG}}
+  local extra=""
+  if [ "${name}" = kubecube ]; then
+    # Use the same three onboarding artifacts as the normal control plane
+    # image. Without the bootstrap script the registration API returns 503.
+    make -C "${context}" install-bundle INSTALLER_DIR="${INSTALLER_DIR}" CHART_DIR="${OUT}/charts/kubecube-chart"
+    extra="COPY build/cube/install-bundle/ /opt/kubecube/install/"
+  fi
 
   cat > "${context}/Dockerfile.bundle" << EOF
 FROM alpine:3.18
 COPY ${binary} /
+${extra}
 ENTRYPOINT ["/${binary}"]
 EOF
   docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/${name}:${tag}" -f "${context}/Dockerfile.bundle" "${context}" > /dev/null

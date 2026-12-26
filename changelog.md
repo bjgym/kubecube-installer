@@ -1,6 +1,8 @@
 # v1.4.0
 
 ## Feature
+- Stage the current installer scripts, chart and member-bootstrap.sh in
+  the offline control-plane image for one-time member registration.
 - A member-only offline bundle stages the chart and imports the member's
   platform archive during kubeadm setup, without installing a second pivot.
 - Add opt-in `K0S_ISOLATE_DNS_SEARCH` for wildcard host search domains and
