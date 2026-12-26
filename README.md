@@ -6,7 +6,16 @@ What the installer ends up running is drawn below:
 
 ![architecture](./docs/architecture.png)
 
-The installer prepares the node, installs Kubernetes, pre-pulls the images listed in the chart's `images.list`, and then renders the chart. Which components that install contains is decided by `componentsEnable` in the values it renders, not by the installer itself — so the toggles that matter after an install are `global.componentsEnable.netmgmt` and `global.componentsEnable.agentenv`, both `"false"` unless turned on. When AgentEnv is enabled without explicit legacy AK/SK values it uses the dedicated local `agentenv-orchestrator` identity in `agentenv-workloads`; set `AGENTENV_LOCAL_TENANT` and `AGENTENV_LOCAL_PROJECT` together in `install.conf` to make that workspace a real project space selectable by that tenant/project's users, or leave both empty for an unowned platform workspace selectable only by platform administrators. The installer never writes credentials into `install.conf`.
+The installer prepares the node, installs Kubernetes, pre-pulls the images listed in the chart's `images.list`, and then renders the chart. Which components that install contains is decided by `componentsEnable` in the values it renders, not by the installer itself — so the toggles that matter after an install are `global.componentsEnable.netmgmt`, `global.componentsEnable.agentenv` and `global.componentsEnable.mcp`, all `"false"` unless turned on. When AgentEnv is enabled without explicit legacy AK/SK values it uses the dedicated local `agentenv-orchestrator` identity in `agentenv-workloads`; set `AGENTENV_LOCAL_TENANT` and `AGENTENV_LOCAL_PROJECT` together in `install.conf` to make that workspace a real project space selectable by that tenant/project's users, or leave both empty for an unowned platform workspace selectable only by platform administrators. The installer never writes credentials into `install.conf`.
+
+`MCP_ENABLE` (default `"false"`) is the explicit switch for the resource MCP
+component: `install_kubecube.sh` renders it as `global.componentsEnable.mcp`,
+and the offline bundle records it in its `install.conf` (set the same value as
+`BUNDLE_MCP_ENABLE` on the build host to choose it per bundle). The `mcp` image
+is carried even while the switch is off. The switch changes only that component,
+leaving `/mcp` session-token authentication and `/mcp/platform` platform
+authorization unchanged; the installer still waits with
+`helm upgrade --install --wait`.
 
 When AgentEnv is enabled in local mode, `AGENTENV_LOCAL_NAMESPACE_POOL` (comma
 separated, default `agentenv-isolated-0,agentenv-isolated-1`) names the

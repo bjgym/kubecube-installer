@@ -5,6 +5,13 @@
   and `AGENTENV_TOOL_ARCHIVE` on fresh single-node offline installs under
   `/opt/kubecube-offline`. Chart 1.1.49 mounts the verified archive read-only.
   Keep the tools directory in place while the release uses it.
+- make the resource MCP component switch explicit through `MCP_ENABLE`
+  (default `"false"`): `install_kubecube.sh` renders it as
+  `global.componentsEnable.mcp` instead of a hardcoded `"false"`, and
+  `build-offline-bundle.sh` carries `BUNDLE_MCP_ENABLE` into the bundle's
+  `install.conf` and compares it in repack mode. The `mcp` image remains staged
+  while the switch is off; the switch changes no authentication mode and the
+  existing `helm upgrade --install --wait` remains the readiness gate.
 - allow a new k0s pivot to install metrics-server with the Helm release via
   `K0S_HELM_METRICS_SERVER`, preserving the built-in provider by default.
 - render the monitoring Alertmanager secret-hook image for the target

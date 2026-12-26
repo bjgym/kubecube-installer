@@ -66,6 +66,7 @@ NGINX_VERSION=${NGINX_VERSION:-1.27}
 # kubecube-front is still a valid bundle, with the feature off.
 FRONTEND_ENABLE=${FRONTEND_ENABLE:-false}
 BUNDLE_AGENTENV_ENABLE=${AGENTENV_ENABLE:-}
+BUNDLE_MCP_ENABLE=${MCP_ENABLE:-}
 BUNDLE_AGENTENV_LEGACY_RUNTIMES=${AGENTENV_LEGACY_RUNTIMES:-}
 BUNDLE_AGENTENV_LOCAL_TOOL_IMPORT=${AGENTENV_LOCAL_TOOL_IMPORT:-}
 BUNDLE_AGENTENV_TOOL_ARCHIVE=${AGENTENV_TOOL_ARCHIVE:-}
@@ -90,6 +91,7 @@ source <(sed 's/\r$//' "${INSTALLER_DIR}/install.conf")
 KUBERNETES_DISTRO=${BUNDLE_DISTRO:-${KUBERNETES_DISTRO}}
 KUBERNETES_VERSION=${BUNDLE_KUBERNETES_VERSION:-${KUBERNETES_VERSION}}
 AGENTENV_ENABLE=${BUNDLE_AGENTENV_ENABLE:-${AGENTENV_ENABLE:-false}}
+MCP_ENABLE=${BUNDLE_MCP_ENABLE:-${MCP_ENABLE:-false}}
 # Opt into legacy images only for upgrades that still need them.
 AGENTENV_LEGACY_RUNTIMES=${BUNDLE_AGENTENV_LEGACY_RUNTIMES:-${AGENTENV_LEGACY_RUNTIMES:-false}}
 # Optional prebuilt offline tool archive. When set, the bundle copies it under
@@ -1424,6 +1426,7 @@ EOF
 CLOUDSHELL_ENABLE="true"
 FRONTEND_ENABLE="${FRONTEND_ENABLE}"
 AGENTENV_ENABLE="${AGENTENV_ENABLE}"
+MCP_ENABLE="${MCP_ENABLE}"
 # The exclusive local namespace pool for dedicated_ns and AI working
 # environments travels with the bundle: the chart pre-provisions every listed
 # namespace, and an offline target has no registry to fall back on. A bundle
@@ -1543,6 +1546,15 @@ function repack_installer_only() {
   check_repack_value "${conf}" CLOUDSHELL_ENABLE "${CLOUDSHELL_ENABLE}"
   check_repack_value "${conf}" FRONTEND_ENABLE "${FRONTEND_ENABLE}"
   check_repack_value "${conf}" AGENTENV_ENABLE "${AGENTENV_ENABLE}"
+  # Bundles built before MCP_ENABLE existed hardcoded false; treat the missing
+  # key as false so repacking them is safe, while never allowing a true value
+  # to be silently dropped.
+  local mcp_conf
+  mcp_conf=$(last_conf_value "${conf}" MCP_ENABLE)
+  mcp_conf=${mcp_conf:-false}
+  if [ "${mcp_conf}" != "${MCP_ENABLE}" ]; then
+    die "repack mismatch in ${conf#"${OUT}/"}: MCP_ENABLE is '${mcp_conf}', this build expects '${MCP_ENABLE}'; refusing to change installer scripts over different artifacts or a customized bundle"
+  fi
   check_repack_value "${conf}" AGENTENV_LOCAL_NAMESPACE_POOL "${AGENTENV_LOCAL_NAMESPACE_POOL}"
   check_repack_value "${conf}" AGENTENV_POOL_PROXY_SOURCE_CIDRS "${AGENTENV_POOL_PROXY_SOURCE_CIDRS:-}"
   check_repack_value "${conf}" INGRESS_CONTROLLER_ENABLE "false"
