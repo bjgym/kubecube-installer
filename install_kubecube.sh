@@ -243,6 +243,24 @@ function render_values() {
   fi
   local agentenv_tool_import_claim="${AGENTENV_TOOL_IMPORT_CLAIM:-${KUBECUBE_AGENTENV_TOOL_IMPORT_CLAIM:-}}"
   local agentenv_tool_import_file="${AGENTENV_TOOL_IMPORT_FILE:-${KUBECUBE_AGENTENV_TOOL_IMPORT_FILE:-}}"
+  local tool_import_node=""
+  if [ "${AGENTENV_LOCAL_TOOL_IMPORT:-false}" = true ]; then
+    if [[ "${OFFLINE}" != true || "${AGENTENV_ENABLE}" != true || "${agentenv_tool_source_mode}" != offline ||
+          -n "${agentenv_tool_import_claim}" || "${OFFLINE_BUNDLE_DIR}" != /opt/kubecube-offline ||
+          ! "${agentenv_tool_import_file}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ||
+          "${AGENTENV_TOOL_ARCHIVE_PATH:-}" != "tools/${agentenv_tool_import_file}" ||
+          ! "${tool_archive_expected:-}" =~ ^[a-f0-9]{64}$ ||
+          -L "${OFFLINE_BUNDLE_DIR}/tools" || -L "${tool_archive}" ]]; then
+      clog error "local tool import needs the verified offline archive under /opt/kubecube-offline/tools and no external claim"
+      return 1
+    fi
+    tool_import_node=$(kubectl get nodes -o 'jsonpath={range .items[*]}{.metadata.labels.kubernetes\.io/hostname}{"\n"}{end}') || return 1
+    if [[ ! "${tool_import_node}" =~ ^[[:alnum:]][[:alnum:]._-]*$ ]]; then
+      clog error "local tool import requires one node with a hostname label"
+      return 1
+    fi
+    agentenv_tool_import_claim="agentenv-tools-import"
+  fi
   # The monitoring addon's Alertmanager secret hook uses a kubectl-tools image
   # whose architecture must match the node. The chart default is the published
   # amd64 image. An arm64 bundle defaults to the bundle's own image prefix and
@@ -413,6 +431,7 @@ ${proxy_list}
   # default to offline bootstrap and wait for a console upload or a pre-mounted
   # import PVC at /import; set AGENTENV_TOOL_IMPORT_CLAIM/FILE in install.conf to
   # wire a pre-staged archive instead.
+  toolImportNode: "${tool_import_node}"
   toolSource:
     bootstrap:
       mode: "${agentenv_tool_source_mode}"
@@ -467,7 +486,7 @@ if [ "${AGENTENV_ENABLE}" = "true" ]; then
   clog info "agentenv namespace pool: ${AGENTENV_LOCAL_NAMESPACE_POOL:-agentenv-isolated-0,agentenv-isolated-1}"
 fi
 
-render_values
+render_values || exit 1
 
 # Render once before installing. A chart that cannot render would fail the install anyway,
 # and a chart that renders without the warden's role installs a platform whose members
@@ -489,7 +508,7 @@ clog info "deploy kubecube"
 # upgrade --install converges a rerun on the existing release and records each
 # revision for helm rollback; the chart preserves agentenv-secrets and the
 # workspace ownership through its lookup path.
-/usr/local/bin/helm upgrade --install kubecube -n ${INSTALL_NAMESPACE} --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml --wait --timeout 15m
+/usr/local/bin/helm upgrade --install kubecube -n ${INSTALL_NAMESPACE} --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml --wait --timeout 15m || exit 1
 
 wait_platform_ready
 clog info "kubecube is up in namespace ${INSTALL_NAMESPACE}"

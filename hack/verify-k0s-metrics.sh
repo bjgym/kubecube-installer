@@ -68,4 +68,21 @@ check_metrics false
 INSTALL_KUBECUBE_PIVOT=true
 METRIC_SERVER_ENABLE=false
 check_metrics false
-echo "k0s metrics ownership checks passed"
+AGENTENV_LOCAL_TOOL_IMPORT=true
+AGENTENV_ENABLE=true
+OFFLINE=true
+OFFLINE_BUNDLE_DIR=/opt/kubecube-offline
+AGENTENV_TOOL_ARCHIVE_PATH=tools/example.tgz
+AGENTENV_TOOL_IMPORT_FILE=example.tgz
+tool_archive="$OFFLINE_BUNDLE_DIR/$AGENTENV_TOOL_ARCHIVE_PATH"
+tool_archive_expected=$(printf '%064d' 0)
+kubectl() { echo "node1"; }
+render_values
+grep -q 'toolImportNode: "node1"' render-values.yaml
+grep -q 'importClaim: "agentenv-tools-import"' render-values.yaml
+AGENTENV_TOOL_IMPORT_CLAIM=existing
+if render_values; then exit 1; fi
+AGENTENV_TOOL_IMPORT_CLAIM=""
+kubectl() { printf 'node1\nnode2\n'; }
+if render_values; then exit 1; fi
+echo "k0s metrics and tool import checks passed"

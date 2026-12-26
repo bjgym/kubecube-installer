@@ -1,6 +1,10 @@
 # v1.4.0
 
 ## Feature
+- Support `AGENTENV_LOCAL_TOOL_IMPORT=true` with `AGENTENV_ENABLE=true`
+  and `AGENTENV_TOOL_ARCHIVE` on fresh single-node offline installs under
+  `/opt/kubecube-offline`. Chart 1.1.49 mounts the verified archive read-only.
+  Keep the tools directory in place while the release uses it.
 - allow a new k0s pivot to install metrics-server with the Helm release via
   `K0S_HELM_METRICS_SERVER`, preserving the built-in provider by default.
 - render the monitoring Alertmanager secret-hook image for the target
