@@ -35,8 +35,11 @@ network and paths without staging or downloading. `CUSTOMIZE=true bash
 For multi-NIC hosts set `KUBERNETES_BIND_ADDRESS` to the desired node IP.
 Use disjoint Pod and Service CIDRs outside the host networks.
 For kubeadm joins set `MASTER_IP`, `SSH_USER`, `SSH_PORT` and either
-`ACCESS_PASSWORD` or a readable `ACCESS_PRIVATE_KEY_PATH`. A pre-download
-run exits before platform installation.
+`ACCESS_PASSWORD` or a readable `ACCESS_PRIVATE_KEY_PATH`. With kubeadm,
+`PRE_DOWNLOAD=true bash entry.sh` installs the container runtime and
+stages Kubernetes binaries and images, then exits before initializing
+or joining a cluster. k0s and platform-only runs reject `PRE_DOWNLOAD`.
+Use `bash entry.sh --check` to preview without changing the host.
 
 ### Offline install
 

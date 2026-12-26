@@ -9,6 +9,10 @@ install_plan() {
     false:false) ;;
     *) echo 'Select one role. Set INSTALL_KUBECUBE_PIVOT=false for a member.' >&2; return 2 ;;
   esac
+  if [[ ${PRE_DOWNLOAD:-false} == true && ( ${INSTALL_KUBERNETES:-false} != true || ${KUBERNETES_DISTRO:-kubeadm} != kubeadm ) ]]; then
+    echo 'PRE_DOWNLOAD=true requires INSTALL_KUBERNETES=true and KUBERNETES_DISTRO=kubeadm. To preview without installing, run bash entry.sh --check.' >&2
+    return 2
+  fi
   if [[ $role != cluster && ! ${KUBECUBE_IMAGE_TAG:-} =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ && ${CUSTOMIZE:-false} != true ]]; then
     echo 'Missing or invalid KUBECUBE_IMAGE_TAG. Set KUBECUBE_IMAGE_TAG="<published image tag>" for this chart revision in install.conf.' >&2
     return 2
@@ -59,7 +63,7 @@ install_plan() {
     *) echo 'Unsupported distribution/network pair. Use k0s with cilium, calico or kuberouter, or kubeadm with calico.' >&2; return 2 ;;
   esac
   if [[ ${PRE_DOWNLOAD:-false} == true ]]; then
-    echo 'Download only. No platform will be deployed.'
+    echo 'Pre-download installs the container runtime and stages Kubernetes binaries and images. No cluster initialization, join or platform deployment.'
   fi
   check_cluster_cidrs
 }
@@ -71,16 +75,32 @@ bundle_plan() {
   done
   if [[ ${INSTALL_KUBECUBE_PIVOT:-false} == true || ${INSTALL_KUBECUBE_MEMBER:-false} == true ]]; then
     [[ -s $root/charts/kubecube-chart/Chart.yaml ]] || { echo 'Missing charts/kubecube-chart/Chart.yaml. Use the full bundle.' >&2; return 2; }
-    if [[ ${INSTALL_KUBECUBE_MEMBER:-false} == true ]]; then return 0; fi
     if [[ -s $root/bundle.images ]]; then
       local component flag
-      for component in ingress-nginx-controller ingress-nginx-kube-webhook-certgen frontend cloudshell agentenv agentenv-envd netmgmt; do
+      local required=(warden warden-init cfssl bitnami-kubectl)
+      if [[ ${INSTALL_KUBECUBE_MEMBER:-false} == true ]]; then
+        required+=(cloudshell)
+      else
+        required+=(kubecube audit webconsole)
+      fi
+      for component in "${required[@]}"; do
+        if ! grep -Eq "^included .*/$component:" "$root/bundle.images"; then
+          echo "Missing required $component image. Rebuild the full bundle for this role." >&2
+          return 2
+        fi
+      done
+      if [[ ${INSTALL_KUBECUBE_MEMBER:-false} == true ]]; then return 0; fi
+      for component in ingress-nginx-controller ingress-nginx-kube-webhook-certgen frontend cloudshell agentenv agentenv-envd agentenv-browser agentenv-runtime-ubuntu netmgmt rancher-local-path-provisioner busybox metrics-server; do
         case "$component" in
           ingress*) flag=INGRESS_CONTROLLER_ENABLE ;;
           frontend) flag=FRONTEND_ENABLE ;;
           agentenv*) flag=AGENTENV_ENABLE ;;
           netmgmt) flag=NETMGMT_ENABLE ;;
           cloudshell) flag=CLOUDSHELL_ENABLE ;;
+          rancher-local-path-provisioner|busybox) flag=LOCAL_PATH_STORAGE_ENABLE ;;
+          metrics-server)
+            if [[ ${KUBERNETES_DISTRO:-} == k0s ]]; then continue; fi
+            flag=METRIC_SERVER_ENABLE ;;
         esac
         if [[ ${!flag:-false} == true ]] && ! grep -Eq "^included .*/$component:" "$root/bundle.images"; then
           echo "Missing $component image. Rebuild the bundle with it or set $flag=false." >&2; return 2

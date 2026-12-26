@@ -111,6 +111,10 @@ EOF
 # k0s_check_config refuses the combinations this provider does not implement,
 # rather than installing something the operator did not ask for.
 function k0s_check_config() {
+  if [[ ${PRE_DOWNLOAD:-false} == true ]]; then
+    clog error "k0s does not support PRE_DOWNLOAD. Use bash entry.sh --check for a read-only preview."
+    exit 2
+  fi
   if [ "${KUBERNETES_DISTRO}" != "k0s" ]; then
     clog error "install_k0s.sh called with KUBERNETES_DISTRO=${KUBERNETES_DISTRO}"
     exit 1

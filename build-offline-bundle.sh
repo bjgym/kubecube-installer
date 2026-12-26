@@ -1238,11 +1238,14 @@ function save_images() {
         existing_agentenv_images+=("${img}")
       else
         warn "agentenv image ${img} not present locally; load incrementally after install"
+        echo "skipped $img (AgentEnv dependency unavailable locally)" >> "$OUT/bundle.images"
       fi
     done
     if [ "${#existing_agentenv_images[@]}" -gt 0 ]; then
       save_archive "${OUT}/images/agentenv.tar" "${existing_agentenv_images[@]}"
     fi
+  else
+    echo 'skipped agentenv (AGENTENV_ENABLE=false)' >> "$OUT/bundle.images"
   fi
   if [ "${KUBERNETES_DISTRO}" != "kubeadm" ]; then
     save_archive "${OUT}/images/k0s-components.tar" "${k0s_images[@]}"

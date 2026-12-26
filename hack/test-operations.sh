@@ -31,6 +31,12 @@ check 2 install_plan
 grep -q KUBECUBE_IMAGE_TAG output
 KUBECUBE_IMAGE_TAG="<replace me>" check 2 install_plan
 KUBECUBE_IMAGE_TAG=test
+PRE_DOWNLOAD=true check 2 install_plan
+grep -q 'requires INSTALL_KUBERNETES' output
+PRE_DOWNLOAD=true INSTALL_KUBERNETES=false KUBERNETES_DISTRO=kubeadm check 2 install_plan
+source <(sed -n '/^function k0s_check_config()/,/^}/p' install_k0s.sh)
+PRE_DOWNLOAD=true check 2 k0s_check_config
+grep -q 'does not support PRE_DOWNLOAD' output
 check 0 install_plan
 grep -q '192.0.2.1 (first host' output
 KUBERNETES_BIND_ADDRESS=192.0.3.1
@@ -59,7 +65,8 @@ KUBERNETES_DISTRO=kubeadm CNI=calico NODE_MODE=node-join-master CONTAINER_RUNTIM
 MASTER_IP=192.0.3.2 SSH_PORT=22 SSH_USER=user ACCESS_PRIVATE_KEY_PATH=''
 check 2 install_plan
 ACCESS_PASSWORD=private-value PRE_DOWNLOAD=true CONTROL_PLANE_ENDPOINT=vip.example:8443 check 0 install_plan
-grep -q 'Download only' output
+grep -q 'installs the container runtime' output
+grep -q 'No cluster initialization, join or platform deployment' output
 grep -q 'API=192.0.3.2:6443' output
 ! grep -q private-value output
 NODE_MODE=control-plane-master CONTROL_PLANE_ENDPOINT=vip.example:8443 check 0 install_plan
@@ -90,12 +97,24 @@ echo test >bundle/charts/kubecube-chart/Chart.yaml
 check 0 bash bundle/entry.sh --check
 grep -q Role=member output
 [[ $(<bundle/manifests/install.conf) == INSTALL_KUBECUBE_MEMBER=false ]]
+for name in warden warden-init cfssl bitnami-kubectl kubecube audit webconsole; do
+  echo "included registry/$name:v1 (platform.tar)" >>bundle/bundle.images
+done
+check 2 bundle_plan bundle
+grep -q 'required cloudshell' output
+echo 'included registry/cloudshell:v1 (platform.tar)' >>bundle/bundle.images
+check 0 bundle_plan bundle
 INSTALL_KUBECUBE_MEMBER=false INSTALL_KUBECUBE_PIVOT=true INGRESS_CONTROLLER_ENABLE=true
-echo 'included registry/ingress-nginx-controller:v1 (platform.tar)' >bundle/bundle.images
+echo 'included registry/ingress-nginx-controller:v1 (platform.tar)' >>bundle/bundle.images
 check 2 bundle_plan bundle
 grep -q certgen output
 echo 'included registry/ingress-nginx-kube-webhook-certgen:v1 (platform.tar)' >>bundle/bundle.images
 check 0 bundle_plan bundle
+LOCAL_PATH_STORAGE_ENABLE=true check 2 bundle_plan bundle
+grep -q 'LOCAL_PATH_STORAGE_ENABLE=false' output
+METRIC_SERVER_ENABLE=true check 2 bundle_plan bundle
+grep -q 'METRIC_SERVER_ENABLE=false' output
+METRIC_SERVER_ENABLE=true KUBERNETES_DISTRO=k0s check 0 bundle_plan bundle
 echo 'PASS outer settings, member-only chart, unchanged files and image requirements'
 
 source <(sed -n '/^fetch_component()/,/^}/p' entry.sh)
