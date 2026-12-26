@@ -738,12 +738,25 @@ function k8s_prepare_host_network() {
   fi
 }
 
+# kube-proxy and the runtime use inotify. Exhausting the per-user instance
+# limit reports "too many open files" even with ample file descriptors.
+function ensure_inotify_capacity() {
+  local count
+  count=$(sysctl -n fs.inotify.max_user_instances) || return 1
+  if [ "${count}" -lt 512 ]; then
+    clog info "raising the inotify instance limit from ${count} to 512"
+    echo 'fs.inotify.max_user_instances = 512' > /etc/sysctl.d/99-kubecube-inotify.conf
+    sysctl -p /etc/sysctl.d/99-kubecube-inotify.conf
+  fi
+}
+
 function preparation() {
   clog info "doing previous preparation"
 
   check_cluster_cidrs
 
   k8s_prepare_host_network
+  ensure_inotify_capacity
 
   clog debug "closing swap"
   swapoff -a

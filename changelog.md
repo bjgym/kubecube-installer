@@ -1,6 +1,8 @@
 # v1.4.0
 
 ## Feature
+- Raise the inotify instance limit to 512 during kubeadm setup on hosts
+  with a lower limit. Preserve larger system settings.
 - Stage the current installer scripts, chart and member-bootstrap.sh in
   the offline control-plane image for one-time member registration.
 - A member-only offline bundle stages the chart and imports the member's
