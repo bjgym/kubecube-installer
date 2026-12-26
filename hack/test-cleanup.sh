@@ -28,7 +28,17 @@ sandbox() (
       printf 'removed\n' > fixture/marker
     fi
   }
-  kubectl() { record kubectl "$@"; }
+  CONFIRM_CLUSTER_CLEANUP=${confirmation-sandbox}
+  if [[ ${distribution:-} == k0s ]]; then k0s() { :; }; fi
+  kubectl() {
+    record kubectl "$@"
+    case "$*" in
+      'config current-context') echo sandbox ;;
+      *'get crd -o name') echo crd/clusters.cluster.kubecube.io ;;
+      *'get clusters.cluster.kubecube.io -o name') echo cluster/test ;;
+      *'delete ns '*) return "${ns_status:-0}" ;;
+    esac
+  }
   helm() { record helm "$@"; }
   kubeadm() { record kubeadm "$@"; return "$reset_status"; }
   systemctl() { record systemctl "$@"; }
@@ -62,7 +72,10 @@ check() {
   sandbox "$@" > "$work/out" 2> "$work/err" || status=$?
   [[ ! -s "$work/unexpected" ]] || fail "unexpected external command"
   [[ $status == "$expected_status" ]] || fail "expected exit $expected_status, got $status"
-  if [[ -z "$expected_actions" ]]; then
+  if [[ $expected_actions == preview ]]; then
+    ! grep -Eq '( delete | uninstall |^rm | reset )' "$work/calls" || fail "preview performed writes"
+    expected_actions=''
+  elif [[ -z "$expected_actions" ]]; then
     [[ ! -s "$work/calls" ]] || fail "help/invalid input performed work"
     if [[ $status == 0 ]]; then
       grep -q 'Usage:' "$work/out" || fail "missing help"
@@ -101,3 +114,9 @@ check docker 0 'docker cri' docker
 check containerd 0 containerd containerd
 check complete 0 'kubecube k8s docker containerd cri config' all
 reset_status=1 check reset-failed 1 'kubecube k8s' all
+
+confirmation='' check preview 2 preview all
+distribution=k0s check unsupported 2 preview all
+INSTALL_NAMESPACE=custom RELEASE_NAME=mine ns_status=1 check denied 1 kubecube all
+grep -q '^helm uninstall mine -n custom ' "$work/calls"
+grep -q 'Namespaces may remain' "$work/out"

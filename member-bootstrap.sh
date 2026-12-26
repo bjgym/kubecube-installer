@@ -260,6 +260,8 @@ pivot_host() { printf '%s' "${PIVOT%%:*}"; }
 # the address the fetch itself is about to use. When the script is piped, the URL
 # is in BASH_EXECUTION_STRING; when it is saved and run, it is not, and the
 # derived value is used instead.
+[[ $PIVOT =~ ^[^/@?#[:space:]]+:[0-9]+$ ]] || fail "Use --pivot host:port for the warden callback."
+[[ $API_SERVER =~ ^(https?://)?[^/@?#[:space:]]+:[0-9]+$ ]] || fail "Use --api-server host:port for the Kubernetes API."
 if [ -z "${CONSOLE_ORIGIN}" ]; then
   if printf '%s' "${BASH_EXECUTION_STRING:-}" | grep -qE 'https?://'; then
     CONSOLE_ORIGIN=$(printf '%s' "${BASH_EXECUTION_STRING}" | grep -oE 'https?://[^/]*' | head -1)
@@ -272,6 +274,9 @@ if [ -z "${CONSOLE_ORIGIN}" ]; then
   fi
 fi
 
+[[ $CONSOLE_ORIGIN =~ ^https?://[^/@?#]+/?$ ]] || fail "Use --console with the console origin only."
+info "Download origin (--console): $CONSOLE_ORIGIN"
+info "Warden callback (--pivot): $PIVOT. Kubernetes endpoint (--api-server): ${API_SERVER%%\?*}"
 select_curl_tls
 
 info "joining ${CLUSTER_NAME} to the pivot at ${PIVOT}, registering against ${API_SERVER}"
@@ -456,8 +461,12 @@ fi
 configure_image_registry
 
 info "running the installer"
-/bin/bash "${MANIFEST_BASE}/manifests/install_member.sh"
-status=$?
+status=0
+/bin/bash "${MANIFEST_BASE}/manifests/install_member.sh" || status=$?
+if [[ $status == 3 ]]; then
+  warn "Member is running locally. Registration or credential handover is incomplete. Retry install_member.sh after checking the pivot."
+  exit 3
+fi
 if [ "${status}" -ne 0 ]; then
   fail "the member installer exited ${status}"
 fi

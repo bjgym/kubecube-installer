@@ -12,8 +12,8 @@ REGISTRY="${REGISTRY:-docker-hub.gitee.work}"
 NAMESPACE="${NAMESPACE:-gitee-test}"
 REGISTRY_USER="${REGISTRY_USER:-gitee}"
 REGISTRY_PASSWORD="${REGISTRY_PASSWORD:-gitee}"
-PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
-PUSH="${PUSH:-true}"
+PLATFORMS="${PLATFORMS:-linux/amd64}"
+PUSH="${PUSH:-false}"
 DRY_RUN="${DRY_RUN:-false}"
 BUILDX_BUILDER="${BUILDX_BUILDER:-}"
 
@@ -60,6 +60,9 @@ usage() {
   cat >&2 <<'EOF'
 Usage: sh kubecube-installer/build.sh [all|<target>]
        sh kubecube-installer/build.sh list
+Default: build or mirror locally for PLATFORMS=linux/amd64. Set PUSH=true to publish.
+Use DRY_RUN=true to preview commands without login, builds or pushes.
+For multi-architecture publication set PLATFORMS=linux/amd64,linux/arm64 PUSH=true.
 Targets:
   audit webconsole warden-init warden-dependence cfssl bitnami-kubectl
   ingress-nginx-controller ingress-nginx-kube-webhook-certgen
@@ -199,7 +202,8 @@ mirror_image() {
       fi
       return 0
     fi
-    if docker pull "${_mirror_source}"; then
+    if { [ "$PUSH" = true ] && docker pull "$_mirror_source"; } ||
+      { [ "$PUSH" = false ] && docker pull --platform "$PLATFORMS" "$_mirror_source"; }; then
       docker tag "${_mirror_source}" "${_mirror_target}"
       if [ "${PUSH}" = "true" ]; then
         docker push "${_mirror_target}"
@@ -512,8 +516,10 @@ if [ "$#" -gt 1 ]; then
 fi
 
 target=${1:-all}
+case "$DRY_RUN" in true|false) ;; *) echo 'DRY_RUN must be true or false' >&2; exit 2 ;; esac
 
 case "${target}" in
+  --help|-h) usage; exit 0 ;;
   list|--list)
     list_targets
     exit 0
@@ -550,6 +556,7 @@ if [ "${PUSH}" = "false" ]; then
   esac
 fi
 
+printf 'Registry=%s/%s target=%s platforms=%s publish=%s preview=%s\n' "$REGISTRY" "$NAMESPACE" "$target" "$PLATFORMS" "$PUSH" "$DRY_RUN"
 if [ "${BUNDLE_MODE}" = "true" ]; then
   run_bundle_mode
   exit 0

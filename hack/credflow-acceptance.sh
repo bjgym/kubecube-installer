@@ -28,13 +28,13 @@
 #   TENANT, PROJECT    an existing tenant and project to create the space in
 #
 # Optional: ADMIN_USER (default admin), NS (the space this run creates, default
-# credflow-acceptance), CLEANUP=0 to keep that namespace, and REPORT/CAN/CRED to
+# credflow-<timestamp>-<pid>), CLEANUP=0 to keep that namespace, and REPORT/CAN/CRED to
 # move the output files.
 #
 # Run:
 #   PIVOT_API=https://<pivot>:30443/api/v1/cube PIVOT_KUBECONFIG=/root/.kube/config \
 #   ADMIN_PASS='<password>' CLUSTER=<member> TENANT=<tenant> PROJECT=<project> \
-#     ./hack/credflow-acceptance.sh
+#     ./hack/credflow-acceptance.sh --write
 #
 # Output: REPORT (default /tmp/credflow-report.txt), the verdict per flow, plus
 # CAN, the inventory of what the credential holds. Exit 0 only when no flow was
@@ -49,7 +49,7 @@ ADMIN_PASS=${ADMIN_PASS:-}
 CLUSTER=${CLUSTER:-}
 TENANT=${TENANT:-}
 PROJECT=${PROJECT:-}
-NS=${NS:-credflow-acceptance}
+NS=${NS:-credflow-$(date +%s)-$}
 CLEANUP=${CLEANUP:-1}
 
 out_dir=${TMPDIR:-/tmp}
@@ -69,6 +69,15 @@ need() {
   fi
 }
 
+echo "Create namespace=$NS tenant=$TENANT project=$PROJECT on member=$CLUSTER. Test deletion after creation (CLEANUP=$CLEANUP)."
+case "$#:${1:-}" in
+  1:--write) ;;
+  1:-h|1:--help) echo 'Use --write on a disposable project. CLEANUP=0 keeps the new namespace.'; exit 0 ;;
+  *) echo 'Preview only. Rerun with --write to create the namespace.' >&2; exit 2 ;;
+esac
+[[ "$CLEANUP" == 0 || "$CLEANUP" == 1 ]] || exit 2
+[[ "$NS" =~ ^[a-z0-9][a-z0-9-]*$ ]] || exit 2
+umask 077
 need PIVOT_API
 need ADMIN_PASS
 need CLUSTER
@@ -165,6 +174,15 @@ cat > "${out_dir}/credflow-create.json" <<EOF
  "resourceQuota":{"metadata":{"name":"${CLUSTER}.${TENANT}.${PROJECT}.${NS}","namespace":"${NS}","labels":{"kubecube.io/quota":"${CLUSTER}.${TENANT}","kubecube.io/cluster":"${CLUSTER}","kubecube.io/tenant":"${TENANT}","kubecube.io/project":"${PROJECT}"}},"spec":{"hard":{"requests.cpu":"1","requests.memory":"1Gi"}}}}
 EOF
 created=0
+existing=$(kctl --kubeconfig "$CRED" get namespace "$NS" --ignore-not-found -o name) || { rec "GAP   cannot confirm namespace $NS is unused"; exit 1; }
+[[ -z $existing ]] || { rec "GAP   namespace $NS already exists. Select another NS."; exit 2; }
+report_residue() {
+  if [[ $created != 0 ]]; then
+    rec "Check residue on member=$CLUSTER tenant=$TENANT project=$PROJECT namespace=$NS (including quota and bindings). Verify ownership on the member before manual removal."
+  fi
+}
+trap report_residue EXIT
+created=unknown
 probe "create a space (namespace + quota + rolebinding wait)" POST "${PIVOT_API}/clusters/nsquota" "${out_dir}/credflow-create.json"
 if [ "${PROBE_CODE}" = "200" ]; then
   created=1
@@ -195,23 +213,13 @@ esac
 # half of the walk the platform performs, and `auth can-i delete` only says the rule
 # exists — this asks the member's apiserver to actually carry it out, on the
 # namespace the create just made.
-if [ "${created}" -eq 1 ]; then
+if [[ $created == 1 && $CLEANUP == 1 ]]; then
   say "4. the credential deletes the space it created"
   if kctl --kubeconfig "${CRED}" delete namespace "${NS}" --wait=true --timeout=120s > /dev/null 2>&1; then
     rec "ok    credential deleted namespace ${NS}"
     created=0
   else
     rec "GAP   credential could not delete namespace ${NS} it created"
-  fi
-fi
-
-# ---- leave the member as it was found ---------------------------------------
-if [ "${created}" -eq 1 ] && [ "${CLEANUP}" -eq 1 ]; then
-  say "cleanup"
-  if kctl delete namespace "${NS}" --wait=false > /dev/null 2>&1; then
-    note "removed namespace ${NS} again"
-  else
-    note "could not remove namespace ${NS}; delete it before the next run"
   fi
 fi
 

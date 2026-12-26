@@ -21,14 +21,13 @@
 #
 # Run:
 #   sudo BUNDLE=/opt/kubecube-offline ADMIN_PASS='<password>' \
-#     ./hack/acceptance-offline-k0s.sh
+#     ./hack/acceptance-offline-k0s.sh --install
 #
 # Optional: INSTALL_NAMESPACE (default kubecube-system), API (default
 # https://<node-ip>:30443), TENANT and PROJECT (the names this run creates,
 # default t-accept and p-accept), EVID (evidence directory).
 #
-# The script changes nothing itself: no fix-ups, no second attempt, no manual
-# step. The EXIT trap prints the summary and exits with the number of failures.
+# This script installs on a blank host. Exit 1 reports failed checks, 2 missing prerequisites.
 #
 # It expects the bundle's default shape: k0s, Cilium, kube-proxy replacement on.
 
@@ -44,6 +43,13 @@ API=${API:-}
 NODE_IP=${NODE_IP:-$(hostname -I 2>/dev/null | awk '{print $1}' || true)}
 EVID=${EVID:-/root/acceptance-k0s-$(date +%Y%m%d-%H%M%S)}
 fail=0
+echo "Reinstall on $(hostname) with $BUNDLE. Writes host binaries, cluster, networking, platform settings and evidence at $EVID."
+echo "Creates or updates tenant=$TENANT project=$PROJECT in the new platform."
+case "$#:${1:-}" in
+  1:--install) ;;
+  1:-h|1:--help) echo "Usage: bash $0 --install. For existing clusters use hack/check-installed.sh."; exit 0 ;;
+  *) echo 'Preview only. Use --install on a disposable host.' >&2; exit 2 ;;
+esac
 
 function section() { echo; echo "===== $* ====="; }
 function ok() { echo "  ok    $*"; }
@@ -69,7 +75,7 @@ function finish() {
     echo "ACCEPTANCE FAILED: ${fail} check(s)"
   fi
   echo "evidence: ${EVID}"
-  exit "${fail}"
+  exit 1
 }
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -350,4 +356,4 @@ else
   note "the install tried to reach the addresses above and was refused; see 60-blocked-destinations.txt"
 fi
 
-# The EXIT trap prints the summary and exits with the number of failed checks.
+# The EXIT trap prints the summary and exits 1 on any failure.

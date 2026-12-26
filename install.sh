@@ -2,6 +2,9 @@
 
 source /etc/kubecube/manifests/utils.sh
 source /etc/kubecube/manifests/install.conf
+source /etc/kubecube/manifests/install-plan.sh || exit 1
+CUSTOMIZE=false
+install_plan || exit $?
 
 system_info
 
@@ -85,25 +88,21 @@ if [[ ${INSTALL_KUBERNETES} = "true" ]]; then
   fi
 
   if [[ ${PRE_DOWNLOAD} = "true" ]]; then
-    clog info "offline manifests download success"
+    clog info "Download complete. No platform has been deployed."
     exit 0
   fi
 fi
 
 if [[ ${INSTALL_KUBECUBE_PIVOT} = "true" ]]; then
 # download helm to install kubecube helm chart
-helm_download
-/bin/bash /etc/kubecube/manifests/install_kubecube.sh
+  helm_download || exit 1
+  /bin/bash /etc/kubecube/manifests/install_kubecube.sh || exit $?
 fi
 
 # A member is the other half of onboarding: the same chart, with the pivot's own
 # components off, registering itself with a pivot that is already running.
 if [[ ${INSTALL_KUBECUBE_MEMBER} = "true" ]]; then
-  helm_download
+  helm_download || exit 1
   clog info "installing the member side, registering with ${PIVOT_CUBE_HOST}"
-  /bin/bash /etc/kubecube/manifests/install_member.sh
-  if [ "$?" -ne 0 ]; then
-    clog error "install member side failed"
-    exit 1
-  fi
+  /bin/bash /etc/kubecube/manifests/install_member.sh || exit $?
 fi

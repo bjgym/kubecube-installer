@@ -267,11 +267,9 @@ function wait_member_ready() {
   clog info "waiting for the member's warden"
   local deadline=$((SECONDS + 600))
   while [ ${SECONDS} -lt ${deadline} ]; do
-    local deploys not_ready
-    deploys=$(KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" get deploy --no-headers 2> /dev/null | wc -l)
-    not_ready=$(KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" get pods --no-headers 2> /dev/null \
-      | grep -v -e " Running " -e " Completed " | wc -l)
-    if [ "${deploys}" -ge 1 ] && [ "${not_ready}" -eq 0 ]; then
+    local replicas
+    replicas=$(KUBECONFIG="$MEMBER_KUBECONFIG" kubectl -n "$NS" get deploy warden -o custom-columns='DESIRED:.spec.replicas,UPDATED:.status.updatedReplicas,READY:.status.readyReplicas,AVAILABLE:.status.availableReplicas' --no-headers) || replicas=""
+    if awk 'NF!=4 || $1+0<1 || $2!=$1 || $3!=$1 || $4!=$1 {exit 1}' <<< "$replicas"; then
       KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" get deploy
       KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" get pods
       return 0
@@ -297,7 +295,7 @@ render_values "${MEMBER_KUBECONFIG}" "${PIVOT_KUBECONFIG}"
 
 clog info "deploy the member side as ${MEMBER_CLUSTER_NAME}, registering with ${PIVOT_CUBE_HOST}"
 KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
-  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m
+  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m || exit 1
 
 # The scoped credentials, now that the chart has created the ServiceAccounts and
 # the roles they are for.
@@ -321,8 +319,7 @@ if [ "${PIVOT_KUBECONFIG_SCOPED}" = "true" ]; then
   # of this Cluster object only). There is nothing to mint on the pivot here,
   # and the credential is long-lived, so keep it as the pivot credential.
   clog info "using the console-issued scoped credential as the pivot credential"
-  cp "${PIVOT_KUBECONFIG}" "${pivot_agent_kubeconfig}"
-  chmod 0600 "${pivot_agent_kubeconfig}"
+  install -m 0600 "${PIVOT_KUBECONFIG}" "${pivot_agent_kubeconfig}" || exit 1
 else
   agent_kubeconfig "${PIVOT_KUBECONFIG}" warden-agent "${NS}" "${pivot_agent_kubeconfig}" || exit 1
 fi
@@ -330,15 +327,15 @@ fi
 render_values "${member_agent_kubeconfig}" "${pivot_agent_kubeconfig}"
 clog info "re-deploy the member side with the scoped credentials"
 KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
-  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m
+  /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m || exit 1
 
 # The kubeconfigs live in a Secret, and a Secret change does not roll a
 # Deployment. The warden reads both files once at startup, so without this it
 # goes on using whatever it read before — the admin kubeconfig the first pass
 # gave it — and the second pass buys nothing while every check still looks green.
 clog info "restart the warden so it picks the scoped credentials up"
-KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout restart deploy/warden
-KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout status deploy/warden --timeout=300s
+KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout restart deploy/warden || exit 1
+KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout status deploy/warden --timeout=300s || exit 1
 
 # The pivot reads this cluster's kubeconfig from the Cluster CR, and the warden's
 # registration only ever creates that object: it treats AlreadyExists as success
@@ -351,15 +348,20 @@ KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout status deploy/warde
 # full dump makes the platform re-ensure the member's resources, and the tenancy
 # objects it rewrites then carry an empty pivotResourceVersion, which its own
 # sync path cannot parse (strconv.Atoi fails and the object is skipped for good).
-cluster_creds_patch=/tmp/kubecube-member-kubeconfig-patch.yaml
+cluster_creds_patch=$(mktemp) || exit 1
+trap 'rm -f "$cluster_creds_patch"' EXIT
 cat > "${cluster_creds_patch}" <<EOF
 spec:
   kubeconfig: $(base64 -w 0 < "${member_agent_kubeconfig}")
 EOF
 
+registration=unconfirmed
+credential=pending
 if KUBECONFIG="${PIVOT_KUBECONFIG}" kubectl get cluster "${MEMBER_CLUSTER_NAME}" > /dev/null 2>&1; then
+  registration=confirmed
   if KUBECONFIG="${PIVOT_KUBECONFIG}" kubectl patch cluster "${MEMBER_CLUSTER_NAME}" --type merge \
     --patch-file "${cluster_creds_patch}" > /dev/null; then
+    credential=updated
     clog info "registered the scoped credential on the pivot's Cluster ${MEMBER_CLUSTER_NAME}"
   else
     clog warn "could not write the scoped credential to the Cluster CR: the pivot keeps the credential it already has"
@@ -383,8 +385,13 @@ rm -f "${cluster_creds_patch}"
 # making it ClusterIP removes both the collision and the ambiguity.
 if KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" get svc warden > /dev/null 2>&1; then
   clog info "making the member's warden Service ClusterIP: its NodePorts are hardcoded and would collide with the pivot's"
-  KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" patch svc warden --type merge -p '{"spec":{"type":"ClusterIP"}}' > /dev/null
+  KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" patch svc warden --type merge -p '{"spec":{"type":"ClusterIP"}}' > /dev/null || exit 1
 fi
 
-wait_member_ready
+wait_member_ready || exit 1
+clog info "local=ready registration=$registration scoped-credential=$credential"
+if [[ $credential != updated ]]; then
+  clog warn "Partial installation. Check the Cluster registration and patch permissions on the pivot, then repeat install_member.sh."
+  exit 3
+fi
 clog info "member ${MEMBER_CLUSTER_NAME} is up; the pivot should now list it"

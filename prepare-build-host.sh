@@ -72,6 +72,30 @@ function report() {
   log "next: WORKSPACE=<path to the workspace> ./build-offline-bundle.sh"
 }
 
+function check_versions() {
+  if command -v helm >/dev/null; then
+    [[ $(helm version --short) == v3.* ]] || die 'Install Helm 3 or adjust PATH before preparing this host.'
+  fi
+  if command -v go >/dev/null; then
+    local version
+    version=$(go env GOVERSION) || die 'Check the Go installation.'
+    [[ $version =~ ^go1\.([0-9]+) && ${BASH_REMATCH[1]} -ge 22 ]] || die 'Install Go 1.22+ and adjust PATH.'
+  fi
+}
+
+log 'Supported: Linux amd64/arm64, apt-get, running systemd. Required: Docker with docker save, Go 1.22+, Helm 3.'
+case "$#:${1:-}" in
+  0:|1:--check) ;;
+  1:-h|1:--help) echo 'Usage: prepare-build-host.sh [--check]. No argument installs packages.'; exit 0 ;;
+  *) exit 2 ;;
+esac
+case "$(uname -s)-$(uname -m)" in Linux-x86_64|Linux-aarch64|Linux-arm64) ;; *) die 'Use an amd64 or arm64 Linux build host.' ;; esac
+[[ $HELM_VERSION == v3.* ]] || die 'Choose HELM_VERSION=v3.14.4 or another Helm 3 release.'
+command -v apt-get >/dev/null && command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] || die 'Use an apt/systemd host or install the required tools manually.'
+check_versions
+[[ ${1:-} != --check ]] || { log 'Host compatible. Missing packages will be installed during preparation.'; exit 0; }
+[[ $UID == 0 ]] || die 'Run as root to install packages.'
 install_packages
 install_helm
+check_versions
 report

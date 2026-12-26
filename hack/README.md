@@ -1,12 +1,17 @@
 # Verification scripts
 
-These scripts assert things about a finished installation. They do not install
-anything and they do not repair anything: run one after `entry.sh` (or after a
-member has joined a pivot) and read its exit code.
+For existing installations use `bash hack/check-installed.sh`. This reads
+API readiness, node conditions and deployment availability. Offline
+acceptance **installs** the cluster on a disposable host. Run its script
+without flags to see the write list. The k0s run also applies a tenant and
+project. Exit 0 means pass, 1 means one or more failures, 2 means incorrect
+invocation or missing prerequisites for these offline checks.
 
-Every script prints a `PASSED`/`FAILED` summary. Exit code 0 means every check
-passed, 1 means a check failed, and 2 means a prerequisite was missing or the
-invocation was wrong, so nothing was verified.
+Onboarding and credential tests mutate a live pivot/member pair. Preview
+the credential test with no flags. Use `--write` to allow namespace creation
+and deletion. If a write is uncertain, inspect the reported residue on the
+specified member. Use `CLEANUP=0` only to keep that namespace for inspection.
+Record the two-cluster result separately from offline tests.
 
 | Script | What it proves | What it needs |
 |---|---|---|
@@ -23,10 +28,12 @@ The offline acceptance runs come first: they need a host that has been rolled
 back, a built bundle, and the firewall.
 
 ```bash
-sudo TUNNEL_HOST=<your-session-host> ./hack/block-egress.sh apply
-sudo BUNDLE=/opt/kubecube-offline ADMIN_PASS='<admin password>' \
-  ./hack/acceptance-offline-k0s.sh
-sudo ./hack/block-egress.sh undo
+sudo TUNNEL_HOST=<your-session-host> ADMIN_PASS='<password>' \
+  bash hack/run-offline-acceptance.sh k0s --install
+# Alternatively use kubeadm --install for the minimal kubeadm bundle.
+# Automatic undo covers normal exit, INT, TERM and HUP.
+# After loss of power or SIGKILL inspect iptables -S and recover with
+# sudo bash hack/block-egress.sh undo
 ```
 
 The onboarding and credential acceptances run against a live pivot/member pair:
@@ -37,7 +44,7 @@ sudo MEMBER_NAME=<member> ADMIN_PASS='<admin password>' VERIFY_PASS='<test passw
 
 PIVOT_API=https://<pivot>:30443/api/v1/cube PIVOT_KUBECONFIG=/root/.kube/config \
 ADMIN_PASS='<admin password>' CLUSTER=<member> TENANT=<tenant> PROJECT=<project> \
-  ./hack/credflow-acceptance.sh
+  bash hack/credflow-acceptance.sh --write
 ```
 
 Variables that carry a credential or name a real cluster are not defaulted: a
@@ -76,7 +83,7 @@ sudo MEMBER_NAME=<member> ADMIN_PASS='<admin password>' VERIFY_PASS='<test passw
 #    delete of the space it just created
 PIVOT_API=https://<pivot>:30443/api/v1/cube PIVOT_KUBECONFIG=/root/.kube/config \
 ADMIN_PASS='<admin password>' CLUSTER=<member> TENANT=<tenant> PROJECT=<project> \
-  ./hack/credflow-acceptance.sh
+  bash hack/credflow-acceptance.sh --write
 ```
 
 What each run has to end with: step 2 prints `PASSED` with the non-admin's 200/403 pair

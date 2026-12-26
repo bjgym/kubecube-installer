@@ -114,7 +114,7 @@ BUNDLE_REPACK_ONLY=${BUNDLE_REPACK_ONLY:-false}
 
 # The scripts copied into manifests/ (entry.sh is also copied to the bundle root).
 INSTALLER_BUNDLE_SCRIPT_FILES=(
-  entry.sh install.sh install_k8s.sh install_k0s.sh install_kubecube.sh install_member.sh utils.sh
+  entry.sh install.sh install-plan.sh install_k8s.sh install_k0s.sh install_kubecube.sh install_member.sh utils.sh
   cleanup.sh cleanup-blank.sh prepare-build-host.sh build-offline-bundle.sh normalize-image-tar.py
 )
 
@@ -1142,6 +1142,8 @@ function save_archive() {
   docker save -o "${raw}" "$@"
   python3 "${INSTALLER_DIR}/normalize-image-tar.py" "${raw}" "${out}"
   rm -f "${raw}"
+  local ref
+  for ref in "$@"; do printf 'included %s (%s)\n' "$ref" "${out##*/}" >> "$OUT/bundle.images"; done
 }
 
 function save_images() {
@@ -1177,11 +1179,13 @@ function save_images() {
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/busybox:1.36"
   )
   local optional_image
+  : > "${OUT}/bundle.images"
   for optional_image in "${optional_platform_images[@]}"; do
     if docker image inspect "${optional_image}" > /dev/null 2>&1; then
       platform_images+=("${optional_image}")
     else
       warn "optional platform image ${optional_image} not present locally; skipping"
+      echo "skipped ${optional_image} (unavailable locally)" >> "${OUT}/bundle.images"
     fi
   done
 
@@ -1202,6 +1206,8 @@ function save_images() {
   fi
 
   save_archive "${OUT}/images/platform.tar" "${platform_images[@]}"
+
+  if [[ $FRONTEND_ENABLE != true ]]; then echo 'skipped frontend (source absent or disabled)' >> "${OUT}/bundle.images"; fi
   if [ "${AGENTENV_ENABLE}" = "true" ]; then
     local agentenv_images=(
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv:$(tag_for agentenv)"
@@ -1896,6 +1902,7 @@ function Main() {
   write_bundle_files
 
   log "bundle ready: ${OUT}"
+  if [[ -r $OUT/bundle.images ]]; then cat "$OUT/bundle.images"; fi
   log "size: $(du -sh "${OUT}" | awk '{print $1}')"
   cat << EOF
 

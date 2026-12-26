@@ -10,23 +10,33 @@ The installer prepares the node, installs Kubernetes, pre-pulls the images liste
 
 ## Quick start
 
-set version
+Run from the complete installer checkout as root on the target Linux host.
+Review the trusted Bash configuration before running either command. The
+existing `/etc/kubecube/manifests/install.conf` takes precedence on a rerun.
+The default role installs the pivot. Set both role switches to false for
+a Kubernetes-only host. Never enable both switches.
 
 ```bash
-export KUBECUBE_VERSION=v1.8
+export INSTALLER_VERSION=v1.3 KUBECUBE_VERSION=v1.8
+export KUBECUBE_IMAGE_TAG='<published platform image tag for your chart>'
+bash ./entry.sh --check
+bash ./entry.sh
 ```
 
-### All in one install
+The example versions select the online installer and chart archives only.
+Use your release inventory to replace the placeholder with the platform
+tag present in your registry. There is no inferred online image tag.
+Local scripts in this checkout override the corresponding archive scripts.
+The offline builder uses `IMAGE_TAG` (default `KUBECUBE_VERSION-BUILD_DATE-ARCH`)
+and writes that value into the bundle. `--check` prints the effective role,
+network and paths without staging or downloading. `CUSTOMIZE=true bash
+./entry.sh` **writes files** and pauses for editing before `bash install.sh`.
 
-```bash
-curl -fsSL https://kubecube.nos-eastchina1.126.net/kubecube-installer/release/v1.3/entry.sh | bash
-```
-
-### Custom install
-
-```bash
-export CUSTOMIZE="true";curl -fsSL https://kubecube.nos-eastchina1.126.net/kubecube-installer/release/v1.3/entry.sh | bash
-```
+For multi-NIC hosts set `KUBERNETES_BIND_ADDRESS` to the desired node IP.
+Use disjoint Pod and Service CIDRs outside the host networks.
+For kubeadm joins set `MASTER_IP`, `SSH_USER`, `SSH_PORT` and either
+`ACCESS_PASSWORD` or a readable `ACCESS_PRIVATE_KEY_PATH`. A pre-download
+run exits before platform installation.
 
 ### Offline install
 
@@ -44,6 +54,7 @@ the platform and Cilium charts, helm and kubectl, and the installer scripts.
 Then, on the target machine, one command:
 
 ```bash
+bash /opt/kubecube-offline/entry.sh --check
 bash /opt/kubecube-offline/entry.sh
 ```
 
@@ -51,10 +62,15 @@ The bundle records what it carries in `bundle.env` (image tag, k0s version,
 Cilium version, CNI) and the checksum of every file in `bundle.manifest`; the
 installer verifies the files it installs against that manifest.
 
-Ingress is optional and is not shipped: the bundle carries no ingress-controller
-image, so an install comes up without one (`INGRESS_CONTROLLER_ENABLE="false"`).
-Set it to `true` on a cluster where you have brought the controller and its
-certgen images yourself; the installer warns when the bundle cannot supply them.
+The root `install.conf` wins over `manifests/install.conf`. Check
+`bundle.images` for included references and unavailable optional images,
+especially both ingress images. Rebuild the bundle with missing images
+or disable the corresponding feature before installing. Older bundles
+without this inventory need a manual image check.
+
+Use `bash prepare-build-host.sh --check` before installing build dependencies.
+`DRY_RUN=true sh build.sh audit` previews the default local linux/amd64
+build. Set `PUSH=true` explicitly for publication and select `PLATFORMS`.
 
 To return a build host to "blank machine plus bundle" before an acceptance run:
 
@@ -91,6 +107,7 @@ is still `master`. Raise Kubernetes and Cilium together, never alone.
 *managed* by one installs the member side instead:
 
 ```bash
+INSTALL_KUBECUBE_PIVOT="false"
 INSTALL_KUBECUBE_MEMBER="true"
 PIVOT_CUBE_HOST="<pivotIP>:30443"
 PIVOT_KUBECONFIG="/root/.kube/config"          # a kubeconfig for the pivot
@@ -103,11 +120,22 @@ makes it a member: the warden dials the pivot instead of an in-cluster service,
 and registers itself (`wardenRegisterModeEnable` is on by default), so nothing is
 pushed into the member from the pivot.
 
+A member exit status of 3 indicates local readiness with unconfirmed
+registration or credential handover. Check the named Cluster on the pivot
+and its patch permissions, then rerun `install_member.sh` from the staged
+manifests directory. Inspect the warden rollout separately on the member.
+
 ## Uninstall
 
 Use the `cleanup.sh` from this checkout. Older copies can delete
 `/etc/kubecube` even on invalid input. Check the host, the active Kubernetes
-context and your backups before choosing a target. **Uninstall starts immediately.**
+context and your backups before choosing a target. Runtime and k8s targets start immediately.
+For `kubecube` and `all` leave `CONFIRM_CLUSTER_CLEANUP` unset to inventory
+the current context and the scope of cluster-wide deletion (exit 2).
+Set `INSTALL_NAMESPACE` and `RELEASE_NAME` for custom releases. Verify the
+printed namespaces, CRDs and Cluster count against your backups before
+setting `CONFIRM_CLUSTER_CLEANUP` to the reviewed context and repeating
+the command. On a k0s node use the k0s stop/reset workflow separately.
 
 ```bash
 bash ./cleanup.sh --help

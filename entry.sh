@@ -12,7 +12,7 @@
 #
 # The bundle is recognised by a bundle.env next to this script.
 
-if [ ${UID} -ne 0 ];then
+if [[ $UID -ne 0 && $# == 0 ]]; then
   echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[32mINFO\033[0m please use root to execute install shell"
   exit 1
 fi
@@ -99,7 +99,7 @@ function env_check() {
     fi
 
     if [ ${env_ok} = false ]; then
-        echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[32mINFO\033[0m lack of dependencies, ensure them"
+        echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[32mINFO\033[0m Install missing items above with your package manager (libseccomp2 on Debian, libseccomp on RPM systems), then repeat --check."
         exit 1
     fi
 }
@@ -120,14 +120,8 @@ function bundle_stage() {
   rm -rf "${MANIFEST_BASE}/manifests"
   cp -a "${ENTRY_DIR}/manifests" "${MANIFEST_BASE}/manifests"
 
-  # The chart is only needed when this bundle installs the platform. A minimal
-  # bundle carries the distribution's artefacts alone — a cluster and nothing
-  # else — so demanding a chart it does not have would stop it before it starts.
-  # The last assignment wins in install.conf, which is why this reads the file
-  # rather than the environment.
-  local install_pivot
-  install_pivot=$(grep -E '^INSTALL_KUBECUBE_PIVOT=' "${MANIFEST_BASE}/manifests/install.conf" | tail -1 | cut -d'"' -f2)
-  if [ "${install_pivot}" = "true" ]; then
+  # Use the outer configuration, which is copied into manifests below.
+  if [[ ${INSTALL_KUBECUBE_PIVOT:-false} == true || ${INSTALL_KUBECUBE_MEMBER:-false} == true ]]; then
     if [ ! -d "${ENTRY_DIR}/charts/kubecube-chart" ]; then
       echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[31mERROR\033[0m this bundle installs the platform but has no charts/kubecube-chart"
       exit 1
@@ -164,60 +158,98 @@ function clog_error() {
   echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[31mERROR\033[0m $1"
 }
 
-if [ -f "${BUNDLE_ENV}" ]; then
-  # ------------------------------------------------------------------ offline
-  bundle_stage
-
-  # shellcheck source=/dev/null
-  source "${MANIFEST_BASE}/manifests/install.conf"
-  env_check "${KUBERNETES_DISTRO}"
-
-  if [[ ${CUSTOMIZE} = "true" ]]; then
-    echo -e "\033[32m================================================\033[0m"
-    echo -e "\033[32m 1. Please make sure under kubecube folder      \033[0m"
-    echo -e "\033[32m 'cd ${MANIFEST_BASE}/manifests'                 \033[0m"
-    echo -e "\033[32m 2. Please modify install.conf                  \033[0m"
-    echo -e "\033[32m 'vi install.conf'                              \033[0m"
-    echo -e "\033[32m 3. Confirm every args then do command below:   \033[0m"
-    echo -e "\033[32m '/bin/bash ${MANIFEST_BASE}/manifests/install.sh' \033[0m"
-    echo -e "\033[32m================================================\033[0m"
-    exit 0
+# A version marker is written only after the expected files were extracted.
+# Keep the previous copy and user settings until a replacement is complete.
+fetch_component() {
+  local component=$1 version=$2 url=$3 required=$4
+  local destination="$MANIFEST_BASE/$component" temp
+  if [[ -s "$destination/$required" && -f "$destination/.installer-version" && $(<"$destination/.installer-version") == "$version" ]]; then
+    clog_info "Reusing $component $version"
+    return 0
   fi
+  temp=$(mktemp -d "$MANIFEST_BASE/.fetch.XXXXXX") || return 1
+  clog_info "Fetching $component $version"
+  if ! wget "$url" -O "$temp/archive" || ! tar -xzf "$temp/archive" -C "$temp" || [[ ! -s "$temp/$component/$required" ]]; then
+    clog_error "Incomplete $component $version. Previous installation preserved. Retry after checking $url"
+    return 1
+  fi
+  if [[ $component == manifests && -f $destination/install.conf ]]; then
+    cp -p "$destination/install.conf" "$temp/manifests/install.conf" || return 1
+  fi
+  printf '%s\n' "$version" >"$temp/$component/.installer-version" || return 1
+  if [[ -d $destination ]]; then mv "$destination" "$temp/previous" || return 1; fi
+  if ! mv "$temp/$component" "$destination"; then
+    [[ ! -d "$temp/previous" ]] || mv "$temp/previous" "$destination"
+    return 1
+  fi
+  rm -f "$temp/archive"
+  if [[ -d "$temp/previous" ]]; then
+    clog_info "Previous $component retained at $temp/previous"
+  else
+    rmdir "$temp"
+  fi
+}
 
-  /bin/bash ${MANIFEST_BASE}/manifests/install.sh
-  exit $?
-fi
+preflight() (
+  local compact_dir=$1 config=$2
+  [[ -r $config && -r $compact_dir/install-plan.sh && -r $compact_dir/utils.sh ]] || {
+    echo 'Use a complete installer checkout or staged bundle with install.conf, install-plan.sh and utils.sh.' >&2
+    exit 2
+  }
+  source "$compact_dir/utils.sh" || exit 2
+  source "$config" || exit 2
+  source "$compact_dir/install-plan.sh" || exit 2
+  echo "Configuration: $config"
+  echo "Will update: $MANIFEST_BASE/manifests, $MANIFEST_BASE/kubecube-chart and installer binaries in /usr/local/bin"
+  if [[ -f $BUNDLE_ENV ]]; then
+    OFFLINE=true
+    bundle_plan "$ENTRY_DIR" || exit $?
+  fi
+  if [[ ! -f $BUNDLE_ENV ]]; then
+    [[ -n ${KUBECUBE_VERSION:-} ]] || { echo 'Export KUBECUBE_VERSION for the chart, e.g. v1.8.' >&2; exit 2; }
+    [[ $KUBECUBE_VERSION =~ ^[A-Za-z0-9._-]+$ && ${INSTALLER_VERSION:-v1.3} =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'Check the installer and chart release names.' >&2; exit 2; }
+    echo "Installer=${INSTALLER_VERSION:-v1.3} Chart=$KUBECUBE_VERSION"
+  fi
+  install_plan || exit $?
+  env_check "${KUBERNETES_DISTRO:-kubeadm}"
+)
 
-# -------------------------------------------------------------------- online
-mkdir -p "${MANIFEST_BASE}/down" "${MANIFEST_BASE}/bin"
-cd "${MANIFEST_BASE}" || exit 1
+case "$#:${1:-}" in
+  0:) ;;
+  1:--check) ;;
+  1:--help|1:-h) echo 'Usage: bash entry.sh [--check]. --check reads trusted local configuration only. CUSTOMIZE=true stages files and pauses.'; exit 0 ;;
+  *) echo 'Usage: bash entry.sh [--check]' >&2; exit 2 ;;
+esac
 
-if [ -e "./manifests" ]; then
-  echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[32mINFO\033[0m manifests and kubecube-chart already exist"
+if [[ -f $BUNDLE_ENV ]]; then
+  preflight "$ENTRY_DIR/manifests" "$ENTRY_DIR/install.conf" || exit $?
+  [[ ${1:-} != --check ]] || exit 0
+  source "$ENTRY_DIR/install.conf" || exit 1
+  set -e
+  bundle_stage
+  set +e
 else
-  echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[32mINFO\033[0m downloading manifests for kubecube"
-  wget https://kubecube.nos-eastchina1.126.net/kubecube-installer/release/v1.3/manifests.tar.gz -O manifests.tar.gz
-  tar -xzvf manifests.tar.gz > /dev/null
-
-  echo -e "$(date +'%Y-%m-%d %H:%M:%S') \033[32mINFO\033[0m downloading kubecube-chart ${KUBECUBE_VERSION}"
-  wget https://kubecube.nos-eastchina1.126.net/kubecube-chart/${KUBECUBE_VERSION}/kubecube-chart.tar.gz -O kubecube-chart.tar.gz
-  tar -xzvf kubecube-chart.tar.gz > /dev/null
+  config="$MANIFEST_BASE/manifests/install.conf"
+  [[ -r $config ]] || config="$ENTRY_DIR/install.conf"
+  preflight "$ENTRY_DIR" "$config" || exit $?
+  [[ ${1:-} != --check ]] || exit 0
+  : "${KUBECUBE_VERSION:?Set KUBECUBE_VERSION to the published chart release}"
+  installer_version=${INSTALLER_VERSION:-v1.3}
+  mkdir -p "$MANIFEST_BASE/down" "$MANIFEST_BASE/bin" || exit 1
+  fetch_component manifests "$installer_version" "https://kubecube.nos-eastchina1.126.net/kubecube-installer/release/$installer_version/manifests.tar.gz" install.sh || exit 1
+  if [[ $config == "$ENTRY_DIR/install.conf" ]]; then
+    cp -p "$config" "$MANIFEST_BASE/manifests/install.conf" || exit 1
+  fi
+  # Use the same validated installer logic for fresh and resumed installs.
+  for name in install.sh install-plan.sh install_k8s.sh install_k0s.sh install_kubecube.sh install_member.sh utils.sh; do
+    cp "$ENTRY_DIR/$name" "$MANIFEST_BASE/manifests/$name" || exit 1
+  done
+  fetch_component kubecube-chart "$KUBECUBE_VERSION" "https://kubecube.nos-eastchina1.126.net/kubecube-chart/$KUBECUBE_VERSION/kubecube-chart.tar.gz" Chart.yaml || exit 1
 fi
 
-# shellcheck source=/dev/null
-source "${MANIFEST_BASE}/manifests/install.conf"
-env_check "${KUBERNETES_DISTRO}"
-
-if [[ ${CUSTOMIZE} = "true" ]]; then
-  echo -e "\033[32m================================================\033[0m"
-  echo -e "\033[32m 1. Please make sure under kubecube folder      \033[0m"
-  echo -e "\033[32m 'cd /etc/kubecube/manifests'                   \033[0m"
-  echo -e "\033[32m 2. Please modify install.conf                  \033[0m"
-  echo -e "\033[32m 'vi install.conf'                              \033[0m"
-  echo -e "\033[32m 3. Confirm every args then do command below:   \033[0m"
-  echo -e "\033[32m '/bin/bash install.sh'                         \033[0m"
-  echo -e "\033[32m================================================\033[0m"
+cd "$MANIFEST_BASE/manifests" || exit 1
+if [[ ${CUSTOMIZE:-false} == true ]]; then
+  echo "Staged files. Review $PWD/install.conf, then run: cd $PWD && bash install.sh"
   exit 0
 fi
-
-/bin/bash /etc/kubecube/manifests/install.sh
+exec /bin/bash "$PWD/install.sh"

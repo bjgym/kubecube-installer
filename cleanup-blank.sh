@@ -21,7 +21,12 @@ OUT=${OUT:-/opt/kubecube-offline}
 WORKSPACE=${WORKSPACE:-/root/kubecube-src}
 POD_CIDR=${POD_CIDR:-10.244.0.0/16}
 DO_IT=false
-[ "${1:-}" = "--yes" ] && DO_IT=true
+case "$#:${1:-}" in
+  0:) ;;
+  1:--yes) DO_IT=true ;;
+  1:--help|1:-h) echo 'Usage: cleanup-blank.sh [--yes]. Erases cluster, toolchain, containers, network settings and WORKSPACE. Verify and preserve OUT.'; exit ;;
+  *) echo 'Usage: cleanup-blank.sh [--yes]' >&2; exit 2 ;;
+esac
 
 function log() { echo -e "\033[32m[cleanup]\033[0m $*"; }
 function warn() { echo -e "\033[33m[cleanup]\033[0m $*"; }
@@ -203,9 +208,7 @@ function remove_install_leftovers() {
   remove /opt/containerd
   remove /opt/cni
   remove /etc/cni
-  if [ "${DO_IT}" = "true" ]; then
-    find /tmp -maxdepth 1 -name 'tmp.*' -type d -exec rm -rf {} + 2> /dev/null || true
-  fi
+
 }
 
 function remove_sources() {
@@ -216,8 +219,8 @@ function remove_sources() {
 # and a corrupted one wastes the whole acceptance run.
 function verify_bundle() {
   if [ ! -d "${OUT}" ]; then
-    warn "${OUT} does not exist; nothing to verify"
-    return 0
+    warn "${OUT} does not exist. Cannot verify the preserved bundle."
+    return 1
   fi
   if [ ! -f "${OUT}/bundle.manifest" ]; then
     warn "${OUT}/bundle.manifest is missing"
@@ -411,6 +414,15 @@ function Main() {
     echo
   fi
 
+  OUT=$(realpath -e -- "$OUT") || { warn 'Set OUT to an existing offline bundle.'; exit 2; }
+  WORKSPACE=$(realpath -m -- "$WORKSPACE") || exit 2
+  log "Preserve $OUT. Remove sources in $WORKSPACE."
+  case "$OUT/" in
+    /opt/cni/*|/opt/containerd/*|/etc/*|/var/*|/root/go/*|/root/.cache/*|/root/.kube/*|/usr/*|/tmp/*|"$WORKSPACE/"*)
+      warn 'Move OUT outside the cleanup paths first.'; exit 2 ;;
+  esac
+  [[ $WORKSPACE == /*/* && $WORKSPACE != "$OUT/"* && $OUT != / ]] || { warn 'Check WORKSPACE and OUT before cleanup.'; exit 2; }
+  verify_bundle || exit 1
   stop_k0s
   stop_kubeadm
   stop_docker
@@ -423,7 +435,7 @@ function Main() {
     sync
   fi
 
-  verify_bundle
+  verify_bundle || exit 1
   assert_blank
 }
 

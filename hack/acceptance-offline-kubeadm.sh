@@ -22,18 +22,23 @@
 #
 # Run:
 #   sudo BUNDLE=/opt/kubecube-offline-kubeadm \
-#     ./hack/acceptance-offline-kubeadm.sh
+#     ./hack/acceptance-offline-kubeadm.sh --install
 #
 # Optional: EVID (evidence directory).
 #
-# The script changes nothing itself: no fix-ups, no second attempt, no manual
-# step. The EXIT trap prints the summary and exits with the number of failures.
+# This script installs on a blank host. Exit 1 reports failed checks, 2 missing prerequisites.
 
 set -euo pipefail
 
 BUNDLE=${BUNDLE:-/opt/kubecube-offline-kubeadm}
 EVID=${EVID:-/root/acceptance-kubeadm-$(date +%Y%m%d-%H%M%S)}
 fail=0
+echo "Reinstall on $(hostname) with $BUNDLE. Writes host binaries, cluster, networking, platform settings and evidence at $EVID."
+case "$#:${1:-}" in
+  1:--install) ;;
+  1:-h|1:--help) echo "Usage: bash $0 --install. For existing clusters use hack/check-installed.sh."; exit 0 ;;
+  *) echo 'Preview only. Use --install on a disposable host.' >&2; exit 2 ;;
+esac
 
 function section() { echo; echo "===== $* ====="; }
 function ok() { echo "  ok    $*"; }
@@ -59,7 +64,7 @@ function finish() {
     echo "ACCEPTANCE FAILED: ${fail} check(s)"
   fi
   echo "evidence: ${EVID}"
-  exit "${fail}"
+  exit 1
 }
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -198,4 +203,4 @@ else
   note "the install tried to reach the addresses above and was refused; see 40-blocked-destinations.txt"
 fi
 
-# The EXIT trap prints the summary and exits with the number of failed checks.
+# The EXIT trap prints the summary and exits 1 on any failure.

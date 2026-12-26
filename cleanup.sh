@@ -8,7 +8,10 @@ function usage() {
   printf '%s\n' 'Usage: bash cleanup.sh <kubecube|k8s|docker|containerd|all>
        bash cleanup.sh -h | --help
 
-Choose exactly one target. Uninstall starts immediately.
+Choose exactly one target. Runtime and k8s targets start immediately.
+For kubecube/all preview, leave CONFIRM_CLUSTER_CLEANUP unset. Review the
+current context and set CONFIRM_CLUSTER_CLEANUP to that exact name to proceed.
+INSTALL_NAMESPACE and RELEASE_NAME override kubecube-system and kubecube.
   kubecube    Remove the platform, Cluster objects and platform CRDs.
   k8s         Reset kubeadm and remove Kubernetes data, networking and tools.
   docker      Remove Docker, its data and cri-dockerd.
@@ -19,47 +22,62 @@ Individual targets keep /etc/kubecube. Help makes no changes.'
 }
 
 function kubecube_uninstall() {
-  clog info "uninstalling kubecube"
-
-  clog debug "uninstall kubecueb helm chart release"
-  kubectl delete validatingwebhookconfigurations kubecube-validating-webhook-configuration warden-validating-webhook-configuration kubecube-monitoring-admission || true
-  kubectl delete cluster --all || true
-  helm uninstall kubecube -n kubecube-system || true
-
-  # Wait for the namespaces instead of deleting them and moving on. One that is
-  # still terminating keeps its CRs, and the next install then refuses objects it
-  # did not create.
-  clog debug "wait for the release namespaces to terminate"
-  kubectl delete ns kubecube-system kubecube-monitoring hnc-system kubecube --ignore-not-found --wait=true --timeout=300s \
-    || clog warn "a namespace did not terminate in 300s; check with: kubectl get ns"
-
-  # CRDs outlive the release — helm only deletes what it installed — and a leftover
-  # CRD is what makes a fresh install fail on an object it did not create.
-  clog debug "delete the platform's CRDs"
-  kubectl get crd -o name 2>/dev/null | grep -e kubecube.io | xargs -r kubectl delete --ignore-not-found --wait=false || true
-
+  local ctx crds clusters item
+  local namespace=${INSTALL_NAMESPACE:-kubecube-system} release=${RELEASE_NAME:-kubecube}
+  local -a types=() objects=()
+  [[ $namespace =~ ^[a-z0-9][a-z0-9-]*$ && $release =~ ^[a-z0-9][a-z0-9.-]*$ ]] || {
+    clog error 'Check INSTALL_NAMESPACE and RELEASE_NAME'
+    return 2
+  }
+  ctx=$(kubectl config current-context) && [[ -n $ctx ]] || return 1
+  clog info "Context=$ctx release=$release namespace=$namespace"
+  local -a k=(kubectl --context "$ctx")
+  crds=$("${k[@]}" get crd -o name) || { clog error 'Unable to inventory CRDs. Check context and permissions.'; return 1; }
+  while IFS= read -r item; do
+    [[ $item != *.kubecube.io ]] || types+=("$item")
+    if [[ $item == */clusters.cluster.kubecube.io ]]; then
+      clusters=$("${k[@]}" get clusters.cluster.kubecube.io -o name) || return 1
+      while IFS= read -r name; do [[ -z $name ]] || objects+=("$name"); done <<< "$clusters"
+    fi
+  done <<< "$crds"
+  clog warn "Cluster-wide deletion: ${#objects[@]} Cluster objects, ${#types[@]} CRDs including all instances, and platform admission webhooks"
+  clog warn "Namespaces: $namespace kubecube-monitoring hnc-system kubecube"
+  if [[ ${CONFIRM_CLUSTER_CLEANUP:-} != "$ctx" ]]; then
+    clog warn "Preview only. Review the impact and set CONFIRM_CLUSTER_CLEANUP to the exact context above."
+    return 2
+  fi
+  "${k[@]}" delete validatingwebhookconfigurations kubecube-validating-webhook-configuration warden-validating-webhook-configuration kubecube-monitoring-admission --ignore-not-found || {
+    clog error 'Webhooks may remain. Inspect kubectl get validatingwebhookconfigurations'; return 1; }
+  if (( ${#objects[@]} )); then
+    "${k[@]}" delete "${objects[@]}" --ignore-not-found --timeout=300s || {
+      clog error 'Cluster objects remain. Inspect kubectl get clusters.cluster.kubecube.io'; return 1; }
+  fi
+  helm uninstall "$release" -n "$namespace" --kube-context "$ctx" --ignore-not-found || {
+    clog error "Release removal failed. Inspect helm status $release -n $namespace"; return 1; }
+  "${k[@]}" delete ns "$namespace" kubecube-monitoring hnc-system kubecube --ignore-not-found --wait=true --timeout=300s || {
+    clog error 'Namespaces may remain. Inspect kubectl get ns'; return 1; }
+  if (( ${#types[@]} )); then
+    "${k[@]}" delete "${types[@]}" --ignore-not-found --wait=true --timeout=300s || {
+      clog error "CRDs may remain: ${types[*]}"; return 1; }
+  fi
   clog info "kubecube uninstall success"
+}
+
+function require_kubeadm() {
+  if command -v k0s >/dev/null || [[ -d /var/lib/k0s || -f /etc/k0s/k0s.yaml ]]; then
+    clog error 'Detected k0s. Use the k0s stop and reset workflow on each node after backing up data. cleanup.sh k8s supports kubeadm only.'
+    return 2
+  fi
+  command -v kubeadm >/dev/null || { clog error 'Cannot identify a kubeadm cluster. Verify the distribution and restore kubeadm before resetting.'; return 2; }
 }
 
 function kubernetes_uninstall() {
   read_cluster_networks
   clog info "uninstalling kubernetes"
 
-  # -f, because kubeadm asks for a confirmation and a script has nobody to answer
-  # it. Without the flag the reset did nothing at all, and this function then
-  # deleted /etc/kubernetes and the binaries and reported success over a cluster
-  # that was still running.
-  #
-  # A second run finds no kubeadm — the first run deleted it — and that is a cluster
-  # already reset, not a failure.
-  clog debug "kubernetes reset"
-  if command -v kubeadm > /dev/null 2>&1; then
-    if ! kubeadm reset -f; then
-      clog error "kubeadm reset failed; stopping rather than leaving a half-uninstalled node"
-      exit 1
-    fi
-  else
-    clog warn "kubeadm is not installed; there is no cluster left to reset"
+  if ! kubeadm reset -f; then
+    clog error "kubeadm reset failed. Stopping before removing files."
+    return 1
   fi
 
   # The kubelet outlives the reset: it stays enabled and keeps restarting against a
@@ -218,15 +236,16 @@ function main() {
   case "$1" in
     -h|--help) usage ;;
     kubecube) kubecube_uninstall ;;
-    k8s) kubernetes_uninstall ;;
+    k8s) require_kubeadm && kubernetes_uninstall ;;
     docker)
       docker_uninstall
       cri_dockerd_uninstall
       ;;
     containerd) containerd_uninstall ;;
     all)
-      kubecube_uninstall
-      kubernetes_uninstall
+      require_kubeadm || return $?
+      kubecube_uninstall || return $?
+      kubernetes_uninstall || return $?
       docker_uninstall
       containerd_uninstall
       cri_dockerd_uninstall

@@ -105,13 +105,8 @@ function render_values() {
   local agentenv_tool_import_claim="${AGENTENV_TOOL_IMPORT_CLAIM:-${KUBECUBE_AGENTENV_TOOL_IMPORT_CLAIM:-}}"
   local agentenv_tool_import_file="${AGENTENV_TOOL_IMPORT_FILE:-${KUBECUBE_AGENTENV_TOOL_IMPORT_FILE:-}}"
 
-  # Ingress is optional and is not part of the offline bundle: its arm64 images are not
-  # obtainable from this network or from the project's registry, so the subchart would
-  # sit in ImagePullBackOff and take the release down with it. An operator who has
-  # brought the two images themselves can turn it on; this says so instead of leaving
-  # them to discover it at the end of a fifteen-minute wait.
-  if [ "${INGRESS_CONTROLLER_ENABLE}" = "true" ]; then
-    clog warn "ingress is enabled, but the offline bundle carries no ingress images: the subchart needs the controller and its certgen from a source you supply"
+  if [[ $OFFLINE == true && $INGRESS_CONTROLLER_ENABLE == true && ! -s ${OFFLINE_BUNDLE_DIR:-}/bundle.images ]]; then
+    clog warn "Verify both ingress controller and certgen in the offline image inventory before proceeding."
   fi
 
   clog info "render pivot values for kubecube chart values (image tag ${KUBECUBE_IMAGE_TAG})"
@@ -254,11 +249,10 @@ function wait_platform_ready() {
   local expected=4
   local deadline=$((SECONDS + 600))
   while [ ${SECONDS} -lt ${deadline} ]; do
-    local deploys not_ready
-    deploys=$(kubectl -n "${INSTALL_NAMESPACE}" get deploy --no-headers 2> /dev/null | wc -l)
-    not_ready=$(kubectl -n "${INSTALL_NAMESPACE}" get pods --no-headers 2> /dev/null \
-      | grep -v -e " Running " -e " Completed " | wc -l)
-    if [ "${deploys}" -ge "${expected}" ] && [ "${not_ready}" -eq 0 ]; then
+    local deploys rows
+    rows=$(kubectl -n "${INSTALL_NAMESPACE}" get deploy -o custom-columns='DESIRED:.spec.replicas,UPDATED:.status.updatedReplicas,READY:.status.readyReplicas,AVAILABLE:.status.availableReplicas' --no-headers) || rows=""
+    deploys=$(printf '%s\n' "$rows" | awk 'NF {n++} END {print n+0}')
+    if [ "$deploys" -ge "$expected" ] && printf '%s\n' "$rows" | awk 'NF!=4 || $1+0<1 || $2!=$1 || $3!=$1 || $4!=$1 {exit 1}'; then
       kubectl -n "${INSTALL_NAMESPACE}" get deploy
       kubectl -n "${INSTALL_NAMESPACE}" get pods
       return 0
@@ -269,6 +263,7 @@ function wait_platform_ready() {
   clog error "the platform did not become ready in 600s (${deploys:-0} deployment(s) found, expected at least ${expected})"
   kubectl -n "${INSTALL_NAMESPACE}" get deploy
   kubectl -n "${INSTALL_NAMESPACE}" get pods
+  /usr/local/bin/helm history kubecube -n "$INSTALL_NAMESPACE" --max 1
   kubectl -n "${INSTALL_NAMESPACE}" describe pods | tail -100
   exit 1
 }
@@ -291,7 +286,11 @@ clog info "deploy kubecube"
 # upgrade --install converges a rerun on the existing release and records each
 # revision for helm rollback; the chart preserves agentenv-secrets and the
 # workspace ownership through its lookup path.
-/usr/local/bin/helm upgrade --install kubecube -n ${INSTALL_NAMESPACE} --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml --wait --timeout 15m
+if ! /usr/local/bin/helm upgrade --install kubecube -n "${INSTALL_NAMESPACE}" --create-namespace /etc/kubecube/kubecube-chart -f ./render-values.yaml --wait --timeout 15m; then
+  clog error "Helm upgrade failed. Inspect the last revision before retrying."
+  /usr/local/bin/helm history kubecube -n "$INSTALL_NAMESPACE" --max 1
+  exit 1
+fi
 
 wait_platform_ready
 clog info "kubecube is up in namespace ${INSTALL_NAMESPACE}"

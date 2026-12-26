@@ -32,6 +32,9 @@ function undo() {
   while iptables -D OUTPUT -j "${CHAIN}" 2> /dev/null; do :; done
   iptables -F "${CHAIN}" 2> /dev/null || true
   iptables -X "${CHAIN}" 2> /dev/null || true
+  local rules
+  rules=$(iptables -S) || { echo 'Cannot verify firewall state.' >&2; return 1; }
+  [[ $rules != *"$CHAIN"* ]] || { echo "Check residual rules with iptables -S. Retry: bash $0 undo" >&2; return 1; }
   echo "egress rules removed"
 }
 
