@@ -10,9 +10,10 @@
 - Add opt-in `K0S_ISOLATE_DNS_SEARCH` for wildcard host search domains and
   `FRONTEND_TEST_TLS` for an isolated test console on HTTPS port 30444. The
   self-signed IP certificate is generated on first install and lasts 30 days.
-- Bootstrap a new member's Helm-managed RBAC with Warden scaled to zero.
-  The first release never embeds operator kubeconfigs. Start Warden only
-  with scoped credentials. Propagate Helm errors through the offline entry.
+- Prepare an unbound member ServiceAccount for Helm before issuing its
+  token. Install Warden with scoped credentials in a single Helm revision.
+  This avoids activating its validation webhook before Warden is ready.
+  Propagate Helm errors through the offline entry.
 - Support `AGENTENV_LOCAL_TOOL_IMPORT=true` with `AGENTENV_ENABLE=true`
   and `AGENTENV_TOOL_ARCHIVE` on fresh single-node offline installs under
   `/opt/kubecube-offline`. Chart 1.1.49 mounts the verified archive read-only.

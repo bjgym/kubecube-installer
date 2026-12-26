@@ -291,17 +291,39 @@ function wait_member_ready() {
 untaint_single_node "${MEMBER_KUBECONFIG}"
 open_member_apiserver
 
-# Bootstrap the Helm-owned RBAC before minting its token. With zero Warden
-# replicas, no kubeconfig is needed or saved in the first release. A retry or
-# upgrade with an existing account must not scale a healthy Warden down.
-if ! kubectl --kubeconfig "${MEMBER_KUBECONFIG}" -n "${NS}" get sa kubecube-member-agent >/dev/null 2>&1; then
-  render_values /dev/null /dev/null || exit 1
-  clog info "bootstrap the member roles for ${MEMBER_CLUSTER_NAME}"
-  KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
-    /etc/kubecube/kubecube-chart -f ./member-values.yaml --set warden.replicas=0 \
-    --set global.existingKubeconfigsSecret=bootstrap-unused --wait --timeout 15m || exit 1
-fi
+# The ServiceAccount must exist before its scoped token can be minted. Let
+# Helm own it from revision one. Stage no role or binding here. A two-pass
+# installation would register the Warden webhook before its server exists.
+function prepare_member_identity() {
+  local k=(kubectl --kubeconfig "${MEMBER_KUBECONFIG}")
+  if ! "${k[@]}" get namespace "${NS}" >/dev/null 2>&1; then
+    "${k[@]}" create namespace "${NS}" || return 1
+  fi
+  local owner
+  owner=$("${k[@]}" -n "${NS}" get sa kubecube-member-agent --ignore-not-found \
+    -o 'go-template={{.metadata.name}}:{{index .metadata.annotations "meta.helm.sh/release-name"}}:{{index .metadata.annotations "meta.helm.sh/release-namespace"}}') || return 1
+  if [ -n "${owner}" ]; then
+    if [ "${owner}" != "kubecube-member-agent:kubecube:${NS}" ]; then
+      clog error "the member ServiceAccount belongs to a different installation"
+      return 1
+    fi
+    return 0
+  fi
+  "${k[@]}" -n "${NS}" create -f - <<EOF
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubecube-member-agent
+  namespace: ${NS}
+  labels:
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    meta.helm.sh/release-name: kubecube
+    meta.helm.sh/release-namespace: ${NS}
+EOF
+}
 
+prepare_member_identity || exit 1
 member_agent_kubeconfig=/etc/kubecube/member-agent.kubeconfig
 pivot_agent_kubeconfig=/etc/kubecube/pivot-agent.kubeconfig
 
@@ -313,20 +335,23 @@ if [ "${PIVOT_KUBECONFIG_SCOPED}" = "true" ]; then
   # of this Cluster object only). There is nothing to mint on the pivot here,
   # and the credential is long-lived, so keep it as the pivot credential.
   clog info "using the console-issued scoped credential as the pivot credential"
-  cp "${PIVOT_KUBECONFIG}" "${pivot_agent_kubeconfig}"
+  cp "${PIVOT_KUBECONFIG}" "${pivot_agent_kubeconfig}" || exit 1
   chmod 0600 "${pivot_agent_kubeconfig}"
 else
   agent_kubeconfig "${PIVOT_KUBECONFIG}" warden-agent "${NS}" "${pivot_agent_kubeconfig}" || exit 1
 fi
 
 render_values "${member_agent_kubeconfig}" "${pivot_agent_kubeconfig}" || exit 1
+existing_warden=$(kubectl --kubeconfig "${MEMBER_KUBECONFIG}" -n "${NS}" get deploy warden --ignore-not-found -o name) || exit 1
 clog info "deploy the member side with the scoped credentials"
 KUBECONFIG="${MEMBER_KUBECONFIG}" /usr/local/bin/helm upgrade --install kubecube -n "${NS}" --create-namespace \
   /etc/kubecube/kubecube-chart -f ./member-values.yaml --wait --timeout 15m || exit 1
 
 # A Secret change alone does not restart Warden on upgrades.
-clog info "restart the warden so it picks the scoped credentials up"
-KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout restart deploy/warden || exit 1
+if [ -n "${existing_warden}" ]; then
+  clog info "restart the warden so it picks the scoped credentials up"
+  KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout restart deploy/warden || exit 1
+fi
 KUBECONFIG="${MEMBER_KUBECONFIG}" kubectl -n "${NS}" rollout status deploy/warden --timeout=300s || exit 1
 
 # The pivot reads this cluster's kubeconfig from the Cluster CR, and the warden's
