@@ -109,9 +109,13 @@ fi
 echo "== the bundle's own install.conf =="
 # The appended block has to win over the repository defaults, otherwise an
 # offline install tries to download.
-for k in 'OFFLINE="true"' 'KUBERNETES_DISTRO="k0s"' 'CNI="cilium"' 'CLOUDSHELL_ENABLE="false"' 'FRONTEND_ENABLE="false"'; do
-  if grep -q "${k}" "${OUT}/manifests/install.conf" 2> /dev/null; then ok "${k}"; else bad "${k} not set"; fi
+function final_value() {
+  awk -F= -v key="$1" '$1==key {v=$2} END {gsub(/"/,"",v);print v}' "${OUT}/manifests/install.conf"
+}
+for k in OFFLINE=true KUBERNETES_DISTRO=k0s CNI=cilium; do
+  if [ "$(final_value "${k%=*}")" = "${k#*=}" ]; then ok "${k}"; else bad "${k} not set"; fi
 done
+if ! cmp -s "${OUT}/install.conf" "${OUT}/manifests/install.conf"; then bad "install.conf copies differ"; fi
 tag=$(awk -F= '/^KUBECUBE_IMAGE_TAG=/ {print $2}' "${OUT}/bundle.env" 2> /dev/null | tail -1 || true)
 if [ -n "${tag}" ]; then ok "image tag ${tag}"; else bad "no image tag in bundle.env"; fi
 
@@ -191,7 +195,7 @@ for t in "${OUT}"/images/*.tar; do
   [ -e "${t}" ] || continue
   images=$((images + 1))
   n=$(tar -tf "${t}" 2> /dev/null | wc -l || true)
-  if [ "${n}" -gt 0 ] && tar -tf "${t}" 2> /dev/null | grep -q 'manifest.json'; then
+  if [ "${n}" -gt 0 ] && tar -tf "${t}" 2> /dev/null | grep -Fx 'manifest.json' >/dev/null; then
     ok "$(basename "${t}"): $(du -h "${t}" | cut -f1), ${n} entries"
   else
     bad "$(basename "${t}") is not a docker archive"
@@ -202,6 +206,20 @@ done
 # The control plane always uses the bundle tag. Other images can use chart tags.
 echo "== tag agreement =="
 if [ -f "${OUT}/images/platform.tar" ]; then
+  platform_manifest=$(tar -xOf "${OUT}/images/platform.tar" manifest.json)
+  for component in CLOUDSHELL FRONTEND MCP NETMGMT AGENTENV; do
+    case "$(final_value "${component}_ENABLE")" in
+      true)
+        image=$(echo "${component}" | tr '[:upper:]' '[:lower:]')
+        if grep -Fq "/${image}:" <<< "${platform_manifest}"; then
+          ok "enabled ${image} is staged"
+        else
+          bad "enabled ${image} missing from platform.tar"
+        fi ;;
+      false|"") ;;
+      *) bad "invalid ${component}_ENABLE" ;;
+    esac
+  done
   project=$(awk -F= '/^KUBECUBE_IMAGE_PROJECT=/ {print $2}' "${OUT}/bundle.env" 2> /dev/null | tail -1 || true)
   if [ -n "${tag}" ] && tar -xOf "${OUT}/images/platform.tar" manifest.json | grep -F "${project:-kubecube}/kubecube:${tag}\"" > /dev/null; then
     ok "platform archive carries the control plane tag from bundle.env"

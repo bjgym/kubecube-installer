@@ -635,10 +635,9 @@ function images_download() {
         # A full bundle carries the platform images in images/platform.tar.
         # k0s imports every archive under images/; this path used to import only
         # the cluster archive, so a full kubeadm install started its pods against
-        # a registry a blank target cannot reach. The platform is installed only
-        # from a pivot, so a joining worker does not need to spend time importing
-        # images it will never run.
-        if [[ "${INSTALL_KUBECUBE_PIVOT}" == "true" && -f "${OFFLINE_BUNDLE_DIR}/images/platform.tar" ]]; then
+        # a registry a blank target cannot reach. A member needs its agent
+        # images too. A cluster-only target does not need the platform.
+        if [[ ( "${INSTALL_KUBECUBE_PIVOT}" == "true" || "${INSTALL_KUBECUBE_MEMBER:-false}" == "true" ) && -f "${OFFLINE_BUNDLE_DIR}/images/platform.tar" ]]; then
           ctr -n k8s.io images import "${OFFLINE_BUNDLE_DIR}/images/platform.tar" \
             || { clog error "importing the platform image archive failed"; exit 1; }
         fi
@@ -649,7 +648,7 @@ function images_download() {
       else
         docker load < "${OFFLINE_PKG_PATH}/offline_images.tar" \
           || { clog error "loading the kubeadm image archive failed"; exit 1; }
-        if [[ "${INSTALL_KUBECUBE_PIVOT}" == "true" && -f "${OFFLINE_BUNDLE_DIR}/images/platform.tar" ]]; then
+        if [[ ( "${INSTALL_KUBECUBE_PIVOT}" == "true" || "${INSTALL_KUBECUBE_MEMBER:-false}" == "true" ) && -f "${OFFLINE_BUNDLE_DIR}/images/platform.tar" ]]; then
           docker load < "${OFFLINE_BUNDLE_DIR}/images/platform.tar" \
             || { clog error "loading the platform image archive failed"; exit 1; }
         fi
@@ -739,12 +738,25 @@ function k8s_prepare_host_network() {
   fi
 }
 
+# kube-proxy and the runtime use inotify. Exhausting the per-user instance
+# limit reports "too many open files" even with ample file descriptors.
+function ensure_inotify_capacity() {
+  local count
+  count=$(sysctl -n fs.inotify.max_user_instances) || return 1
+  if [ "${count}" -lt 512 ]; then
+    clog info "raising the inotify instance limit from ${count} to 512"
+    echo 'fs.inotify.max_user_instances = 512' > /etc/sysctl.d/99-kubecube-inotify.conf
+    sysctl -p /etc/sysctl.d/99-kubecube-inotify.conf
+  fi
+}
+
 function preparation() {
   clog info "doing previous preparation"
 
   check_cluster_cidrs
 
   k8s_prepare_host_network
+  ensure_inotify_capacity
 
   clog debug "closing swap"
   swapoff -a

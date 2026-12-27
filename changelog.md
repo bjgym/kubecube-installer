@@ -1,6 +1,77 @@
 # v1.4.0
 
 ## Feature
+- Raise the inotify instance limit to 512 during kubeadm setup on hosts
+  with a lower limit. Preserve larger system settings.
+- Stage the current installer scripts, chart and member-bootstrap.sh in
+  the offline control-plane image for one-time member registration.
+- A member-only offline bundle stages the chart and imports the member's
+  platform archive during kubeadm setup, without installing a second pivot.
+- Add opt-in `K0S_ISOLATE_DNS_SEARCH` for wildcard host search domains and
+  `FRONTEND_TEST_TLS` for an isolated test console on HTTPS port 30444. The
+  self-signed IP certificate is generated on first install and lasts 30 days.
+- Prepare an unbound member ServiceAccount for Helm before issuing its
+  token. Install Warden with scoped credentials in a single Helm revision.
+  This avoids activating its validation webhook before Warden is ready.
+  Propagate Helm errors through the offline entry.
+- Support `AGENTENV_LOCAL_TOOL_IMPORT=true` with `AGENTENV_ENABLE=true`
+  and `AGENTENV_TOOL_ARCHIVE` on fresh single-node offline installs under
+  `/opt/kubecube-offline`. Chart 1.1.49 mounts the verified archive read-only.
+  Keep the tools directory in place while the release uses it.
+- make the resource MCP component switch explicit through `MCP_ENABLE`
+  (default `"false"`): `install_kubecube.sh` renders it as
+  `global.componentsEnable.mcp` instead of a hardcoded `"false"`, and
+  `build-offline-bundle.sh` carries `BUNDLE_MCP_ENABLE` into the bundle's
+  `install.conf` and compares it in repack mode. The `mcp` image remains staged
+  while the switch is off; the switch changes no authentication mode and the
+  existing `helm upgrade --install --wait` remains the readiness gate.
+- allow a new k0s pivot to install metrics-server with the Helm release via
+  `K0S_HELM_METRICS_SERVER`, preserving the built-in provider by default.
+- render the monitoring Alertmanager secret-hook image for the target
+  architecture through `global.images.kubectlTools`: an amd64 install keeps the
+  published `docker.io/kubecube/kubectl-tools:1.21.0`, while an arm64 offline
+  install defaults to the bundle's registry/project and image tag (for example
+  `docker-hub.gitee.work/gitee-test/kubectl-tools:v1.9.2-20261226-arm64`).
+  `KUBECUBE_KUBECTL_TOOLS_IMAGE`, or the registry/project/tag settings, override
+  any part explicitly; the chart splits the reference into the addon's
+  repository and tag.
+- carry the AgentEnv exclusive namespace pool in the one-click flow:
+  `AGENTENV_LOCAL_NAMESPACE_POOL` (comma-separated, default
+  `agentenv-isolated-0,agentenv-isolated-1`) is rendered into
+  `agentenv.local.namespacePool`, so an install pre-provisions each namespace
+  with its own namespaced RoleBinding, quota, limit range and isolation policy
+  and hands the backend the same names as `AGENTENV_LOCAL_NAMESPACE_POOL`. The
+  installer validates the list before rendering — a duplicate name, an empty
+  entry, the shared `agentenv-workloads` workspace or an illegal DNS name stops
+  the install in the first second with a message naming the setting, instead of
+  failing at the first environment create after a fifteen-minute install — and
+  then checks the rendered output really carries every configured namespace
+  (see `check_chart_provisions_agentenv_pool`). `build-offline-bundle.sh`
+  writes the pool into the bundle's `install.conf` and `repack` mode refuses to
+  repack over a bundle built with a different one, so the value a bundle
+  installs with is visible before the target is touched. `hack/verify-agentenv-pool.sh`
+  proves the format translation, the refusals, the rendered pool and the
+  absence of a pool outside local mode, offline
+- resolve the apiserver Pod Proxy source for the pool: a pooled environment's
+  per-environment policy admits envd (18080) and noVNC (6080) only from the
+  control-plane addresses the kube-apiserver's `hostNetwork` Pod Proxy connects
+  from, because no namespace or pod selector can name it. The installer reads
+  every control-plane node's `InternalIP` as `/32` from the cluster it just
+  built and renders `agentenv.local.pool.proxySourceCIDRs`, which reaches the
+  backend as `AGENTENV_POOL_PROXY_SOURCE_CIDRS`;
+  `AGENTENV_POOL_PROXY_SOURCE_CIDRS` in `install.conf` overrides it for an
+  apiserver reached through another address, and both travel with the offline
+  bundle and are compared in repack mode. An unresolved list renders nothing, so
+  the chart keeps envd closed instead of opening it to every source: a failed
+  seed is visible, a port-only rule is a silent hole. Nothing is hardcoded, the
+  worker nodes are never included, and a deployment without the pool renders no
+  variable. Detection does not assume the node IP: on a Calico IPIP pivot the
+  apiserver is hostNetwork on the master's node IP but reaches Pods on another
+  node through `tunl0` with that tunnel's own source address, so a policy naming
+  the node IP blocks the Pod Proxy and the environment's seed never runs. The
+  installer asks the kernel (`ip route get`) on the control-plane node which
+  source it would pick and falls back to the node's `InternalIP` only when no
+  tunnel is in play.
 - wire the AgentEnv local identity defaults into the pivot values: render the
   full AgentEnv image set (`agentenvPostgres`, `agentenvCoreDNS`,
   `agentenvGit`, `agentenvSocat`, `pipelineScript`, `pipelineBuilder`,

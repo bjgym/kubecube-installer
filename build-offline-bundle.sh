@@ -66,7 +66,9 @@ NGINX_VERSION=${NGINX_VERSION:-1.27}
 # kubecube-front is still a valid bundle, with the feature off.
 FRONTEND_ENABLE=${FRONTEND_ENABLE:-false}
 BUNDLE_AGENTENV_ENABLE=${AGENTENV_ENABLE:-}
+BUNDLE_MCP_ENABLE=${MCP_ENABLE:-}
 BUNDLE_AGENTENV_LEGACY_RUNTIMES=${AGENTENV_LEGACY_RUNTIMES:-}
+BUNDLE_AGENTENV_LOCAL_TOOL_IMPORT=${AGENTENV_LOCAL_TOOL_IMPORT:-}
 BUNDLE_AGENTENV_TOOL_ARCHIVE=${AGENTENV_TOOL_ARCHIVE:-}
 BUNDLE_AGENTENV_TOOL_IMPORT_CLAIM=${AGENTENV_TOOL_IMPORT_CLAIM:-}
 BUNDLE_AGENTENV_TOOL_IMPORT_FILE=${AGENTENV_TOOL_IMPORT_FILE:-}
@@ -89,11 +91,13 @@ source <(sed 's/\r$//' "${INSTALLER_DIR}/install.conf")
 KUBERNETES_DISTRO=${BUNDLE_DISTRO:-${KUBERNETES_DISTRO}}
 KUBERNETES_VERSION=${BUNDLE_KUBERNETES_VERSION:-${KUBERNETES_VERSION}}
 AGENTENV_ENABLE=${BUNDLE_AGENTENV_ENABLE:-${AGENTENV_ENABLE:-false}}
+MCP_ENABLE=${BUNDLE_MCP_ENABLE:-${MCP_ENABLE:-false}}
 # Opt into legacy images only for upgrades that still need them.
 AGENTENV_LEGACY_RUNTIMES=${BUNDLE_AGENTENV_LEGACY_RUNTIMES:-${AGENTENV_LEGACY_RUNTIMES:-false}}
 # Optional prebuilt offline tool archive. When set, the bundle copies it under
 # tools/ and writes an independent tools/SHA256SUMS checksum manifest. The
 # target expects the archive on a PVC mounted read-only at /import.
+AGENTENV_LOCAL_TOOL_IMPORT=${BUNDLE_AGENTENV_LOCAL_TOOL_IMPORT:-${AGENTENV_LOCAL_TOOL_IMPORT:-false}}
 AGENTENV_TOOL_ARCHIVE=${BUNDLE_AGENTENV_TOOL_ARCHIVE:-${AGENTENV_TOOL_ARCHIVE:-}}
 AGENTENV_TOOL_IMPORT_CLAIM=${BUNDLE_AGENTENV_TOOL_IMPORT_CLAIM:-${AGENTENV_TOOL_IMPORT_CLAIM:-}}
 AGENTENV_TOOL_IMPORT_FILE=${BUNDLE_AGENTENV_TOOL_IMPORT_FILE:-${AGENTENV_TOOL_IMPORT_FILE:-}}
@@ -384,6 +388,31 @@ function tag_for() {
   esac
 }
 
+# kubectl_tools_image_ref is the monitoring hook image the bundle and the
+# installer agree on. It mirrors install_kubecube.sh: a full reference wins,
+# otherwise registry/project/tag are combined; the amd64 default stays the
+# published Docker Hub image while an arm64 bundle defaults to this bundle's
+# registry/project and image tag.
+function kubectl_tools_image_ref() {
+  if [ -n "${KUBECUBE_KUBECTL_TOOLS_IMAGE:-}" ]; then
+    printf '%s\n' "${KUBECUBE_KUBECTL_TOOLS_IMAGE}"
+    return 0
+  fi
+  local registry="${KUBECUBE_KUBECTL_TOOLS_REGISTRY:-}"
+  local project="${KUBECUBE_KUBECTL_TOOLS_PROJECT:-}"
+  local tag="${KUBECUBE_KUBECTL_TOOLS_TAG:-}"
+  if [ "${ARCH}" = "arm64" ]; then
+    registry="${registry:-${IMAGE_REGISTRY}}"
+    project="${project:-${IMAGE_PROJECT}}"
+    tag="${tag:-${IMAGE_TAG}}"
+  else
+    registry="${registry:-docker.io}"
+    project="${project:-kubecube}"
+    tag="${tag:-1.21.0}"
+  fi
+  printf '%s/%s/kubectl-tools:%s\n' "${registry}" "${project}" "${tag}"
+}
+
 function stage_optional_image() {
   local target=$1
   shift
@@ -567,10 +596,18 @@ function thin_image() {
   local binary=$2
   local context=$3
   local tag=${4:-${IMAGE_TAG}}
+  local extra=""
+  if [ "${name}" = kubecube ]; then
+    # Use the same three onboarding artifacts as the normal control plane
+    # image. Without the bootstrap script the registration API returns 503.
+    make -C "${context}" install-bundle INSTALLER_DIR="${INSTALLER_DIR}" CHART_DIR="${OUT}/charts/kubecube-chart"
+    extra="COPY build/cube/install-bundle/ /opt/kubecube/install/"
+  fi
 
   cat > "${context}/Dockerfile.bundle" << EOF
 FROM alpine:3.18
 COPY ${binary} /
+${extra}
 ENTRYPOINT ["/${binary}"]
 EOF
   docker build -q -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/${name}:${tag}" -f "${context}/Dockerfile.bundle" "${context}" > /dev/null
@@ -1172,6 +1209,17 @@ function save_images() {
     platform_images+=("${IMAGE_REGISTRY}/${IMAGE_PROJECT}/frontend:$(tag_for frontend)")
   fi
 
+  # The monitoring addon's Alertmanager secret hook. On arm64 this is the
+  # project's arm64 kubectl-tools image (built by C); amd64 keeps the published
+  # Docker Hub one. Only staged when present, like the other optional images.
+  local kubectl_tools_image
+  kubectl_tools_image=$(kubectl_tools_image_ref)
+  if docker image inspect "${kubectl_tools_image}" > /dev/null 2>&1; then
+    platform_images+=("${kubectl_tools_image}")
+  else
+    warn "monitoring hook image ${kubectl_tools_image} not present locally; skipping"
+  fi
+
   local optional_platform_images=(
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-dependence:$(tag_for warden-dependence)"
     "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/ingress-nginx-controller:$(tag_for ingress-nginx-controller)"
@@ -1337,6 +1385,7 @@ KUBECUBE_IMAGE_TAG="${IMAGE_TAG}"
 KUBECUBE_IMAGE_REGISTRY="${IMAGE_REGISTRY}"
 KUBECUBE_IMAGE_PROJECT="${IMAGE_PROJECT}"
 AGENTENV_LEGACY_RUNTIMES="${AGENTENV_LEGACY_RUNTIMES}"
+AGENTENV_LOCAL_TOOL_IMPORT="${AGENTENV_LOCAL_TOOL_IMPORT}"
 AGENTENV_TOOL_ARCHIVE_PATH="${AGENTENV_TOOL_ARCHIVE_RELPATH}"
 AGENTENV_TOOL_ARCHIVE_SHA256="${AGENTENV_TOOL_ARCHIVE_SHA256}"
 AGENTENV_TOOL_IMPORT_CLAIM="${AGENTENV_TOOL_IMPORT_CLAIM}"
@@ -1394,6 +1443,16 @@ EOF
 CLOUDSHELL_ENABLE="true"
 FRONTEND_ENABLE="${FRONTEND_ENABLE}"
 AGENTENV_ENABLE="${AGENTENV_ENABLE}"
+MCP_ENABLE="${MCP_ENABLE}"
+# The exclusive local namespace pool for dedicated_ns and AI working
+# environments travels with the bundle: the chart pre-provisions every listed
+# namespace, and an offline target has no registry to fall back on. A bundle
+# built with the component off still records the default, so an operator can
+# turn agentenv on later and get a pool without rebuilding the bundle.
+AGENTENV_LOCAL_NAMESPACE_POOL="${AGENTENV_LOCAL_NAMESPACE_POOL}"
+# The control-plane Pod Proxy source travels with the bundle: an offline target
+# still resolves it from its own nodes unless the operator pinned it here.
+AGENTENV_POOL_PROXY_SOURCE_CIDRS="${AGENTENV_POOL_PROXY_SOURCE_CIDRS:-}"
 
 # Ingress stays disabled by default for compatibility with existing bundles.
 # The controller and certgen are staged when their upstream images are reachable,
@@ -1504,6 +1563,17 @@ function repack_installer_only() {
   check_repack_value "${conf}" CLOUDSHELL_ENABLE "${CLOUDSHELL_ENABLE}"
   check_repack_value "${conf}" FRONTEND_ENABLE "${FRONTEND_ENABLE}"
   check_repack_value "${conf}" AGENTENV_ENABLE "${AGENTENV_ENABLE}"
+  # Bundles built before MCP_ENABLE existed hardcoded false; treat the missing
+  # key as false so repacking them is safe, while never allowing a true value
+  # to be silently dropped.
+  local mcp_conf
+  mcp_conf=$(last_conf_value "${conf}" MCP_ENABLE)
+  mcp_conf=${mcp_conf:-false}
+  if [ "${mcp_conf}" != "${MCP_ENABLE}" ]; then
+    die "repack mismatch in ${conf#"${OUT}/"}: MCP_ENABLE is '${mcp_conf}', this build expects '${MCP_ENABLE}'; refusing to change installer scripts over different artifacts or a customized bundle"
+  fi
+  check_repack_value "${conf}" AGENTENV_LOCAL_NAMESPACE_POOL "${AGENTENV_LOCAL_NAMESPACE_POOL}"
+  check_repack_value "${conf}" AGENTENV_POOL_PROXY_SOURCE_CIDRS "${AGENTENV_POOL_PROXY_SOURCE_CIDRS:-}"
   check_repack_value "${conf}" INGRESS_CONTROLLER_ENABLE "false"
   check_repack_value "${conf}" INSTALL_KUBECUBE_PIVOT "${expected_pivot}"
   check_repack_value "${conf}" NODE_MODE "${NODE_MODE}"
@@ -1515,6 +1585,7 @@ function repack_installer_only() {
   # Restore their settings before write_bundle_files regenerates both configs.
   AGENTENV_LEGACY_RUNTIMES=$(last_conf_value "${conf}" AGENTENV_LEGACY_RUNTIMES)
   AGENTENV_LEGACY_RUNTIMES=${AGENTENV_LEGACY_RUNTIMES:-false}
+  AGENTENV_LOCAL_TOOL_IMPORT=$(last_conf_value "${conf}" AGENTENV_LOCAL_TOOL_IMPORT)
   AGENTENV_TOOL_ARCHIVE_RELPATH=$(last_conf_value "${conf}" AGENTENV_TOOL_ARCHIVE_PATH)
   AGENTENV_TOOL_ARCHIVE_SHA256=$(last_conf_value "${conf}" AGENTENV_TOOL_ARCHIVE_SHA256)
   AGENTENV_TOOL_IMPORT_CLAIM=$(last_conf_value "${conf}" AGENTENV_TOOL_IMPORT_CLAIM)
