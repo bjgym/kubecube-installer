@@ -203,6 +203,26 @@ This setting does not change the cluster network plugin. Run
 `bash hack/verify-netmgmt-profile.sh` with Helm and the sibling chart to test
 the generated Deployment without a cluster.
 
+#### Calico node addresses
+
+The kubeadm installer prepares the staged Calico manifest before applying it,
+including on a retry against an existing control plane. Calico 3.22 and later
+use `IP_AUTODETECTION_METHOD=kubernetes-internal-ip`. Older images receive
+`IP` from the Pod's `status.hostIP` through the Downward API. Both approaches
+use the node's address even when another interface such as a container bridge
+appears first. Keep any intentional site-specific selector in the source
+manifest. A manual edit to the live DaemonSet alone can be lost on reapply.
+
+For k0s with Calico the installer sets `spec.network.calico.ipAutodetectionMethod`
+in `/etc/k0s/k0s.yaml`. Rerunning the provider on an existing single-node
+installation upgrades the previous installer-generated configuration in place.
+This change restarts the controller once and can briefly interrupt the API.
+If the configuration differs, the installer stops before replacing it.
+Platform-only upgrades (`INSTALL_KUBERNETES=false`) leave the CNI untouched.
+
+Run `bash hack/verify-calico-node-ip.sh` to check manifest rendering and
+upgrade handling without a cluster.
+
 ### Joining a cluster to a pivot
 
 `INSTALL_KUBECUBE_PIVOT="true"` installs a pivot. A cluster that should be

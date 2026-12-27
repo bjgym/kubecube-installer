@@ -258,9 +258,9 @@ function k0s_config_render() {
   esac
 
   clog info "rendering ${K0S_CONFIG} (provider: ${provider}, kube-proxy disabled: ${kube_proxy_disabled})"
-  mkdir -p /etc/k0s
+  mkdir -p "${K0S_CONFIG%/*}" || return 1
 
-  cat > "${K0S_CONFIG}" << EOF
+  cat > "${K0S_CONFIG}" << EOF || return 1
 apiVersion: k0s.k0sproject.io/v1beta1
 kind: ClusterConfig
 metadata:
@@ -280,12 +280,51 @@ spec:
     kubeProxy:
       disabled: ${kube_proxy_disabled}
 EOF
+  if [[ $provider == calico ]]; then
+    # k0s reconciles its own DaemonSet from ClusterConfig.
+    cat >> "${K0S_CONFIG}" << EOF || return 1
+    calico:
+      ipAutodetectionMethod: kubernetes-internal-ip
+EOF
+  fi
 
   ${K0S_BIN} config validate -c "${K0S_CONFIG}" || {
     clog error "k0s rejected the generated configuration"
     exit 1
   }
 }
+
+# Only migrate a single-node service with the exact configuration previously
+# generated here. Do not reset its datastore or overwrite site-specific YAML.
+function k0s_reuse_calico() (
+  local args tmp
+  args=$(systemctl show k0scontroller.service --property=ExecStart --value) || return 1
+  if [[ ! -f $K0S_CONFIG || -L $K0S_CONFIG || $args != *"--single"* ||
+        ( "$args " != *"--config $K0S_CONFIG "* && "$args " != *"--config=$K0S_CONFIG "* ) ||
+        $args == *"--enable-dynamic-config"* ]]; then
+    clog error "Cannot confirm the existing k0s single-node configuration. Leaving it unchanged."
+    return 1
+  fi
+  tmp=$(mktemp -d "${K0S_CONFIG%/*}/.calico.XXXXXXXX") || return 1
+  trap 'rm -f "$tmp/k0s.yaml" "$tmp/previous"; rmdir "$tmp"' EXIT
+  (K0S_CONFIG="$tmp/k0s.yaml" k0s_config_render) || return 1
+  if cmp -s "$K0S_CONFIG" "$tmp/k0s.yaml"; then
+    systemctl start k0scontroller || return 1
+  else
+    if ! sed '/^    calico:$/,+1d' "$tmp/k0s.yaml" | cmp -s - "$K0S_CONFIG"; then
+      clog error "Existing k0s settings differ from this installer. Keep the cluster and review its Calico IP selection."
+      return 1
+    fi
+    cp -p "$K0S_CONFIG" "$tmp/previous" || return 1
+    chmod --reference="$K0S_CONFIG" "$tmp/k0s.yaml" || return 1
+    mv "$tmp/k0s.yaml" "$K0S_CONFIG" || return 1
+    if ! systemctl restart k0scontroller; then
+      mv "$tmp/previous" "$K0S_CONFIG" || return 1
+      systemctl start k0scontroller
+      return 1
+    fi
+  fi
+)
 
 # k0s_service_install registers the systemd unit. --single enables the worker and
 # leaves the node untainted, which is what a one-machine install wants.
@@ -320,6 +359,10 @@ function k0s_service_install() {
 
   clog info "installing the k0scontroller service: k0s install controller ${args[*]}"
   if systemctl list-unit-files | grep -q "^k0scontroller.service"; then
+    if [[ $CNI == calico ]]; then
+      clog error "Refusing to reset an existing k0s Calico installation"
+      exit 1
+    fi
     clog warn "k0scontroller.service already exists, reinstalling"
     ${K0S_BIN} stop > /dev/null 2>&1 || true
     ${K0S_BIN} reset > /dev/null 2>&1 || true
@@ -482,7 +525,18 @@ function cni_wait_ready() {
       ;;
     calico)
       clog info "waiting for k0s' calico daemonset"
-      ${K0S_BIN} kubectl -n kube-system rollout status daemonset/calico-node --timeout=10m || true
+      # A previous revision may still report Ready while k0s is reconciling.
+      local method deadline=$((SECONDS + 300))
+      until method=$(${K0S_BIN} kubectl -n kube-system get daemonset/calico-node --request-timeout=10s \
+          -o 'jsonpath={.spec.template.spec.containers[?(@.name=="calico-node")].env[?(@.name=="IP_AUTODETECTION_METHOD")].value}') &&
+          [[ $method == kubernetes-internal-ip ]]; do
+        if ((SECONDS >= deadline)); then
+          clog error "k0s did not reconcile the Calico node IP selection"
+          return 1
+        fi
+        sleep 2
+      done
+      ${K0S_BIN} kubectl -n kube-system rollout status daemonset/calico-node --timeout=10m || return 1
       ;;
     kuberouter)
       clog info "waiting for k0s' kube-router daemonset"
@@ -513,9 +567,21 @@ function kubeconfig_prepare() {
 # Main runs the provider.
 function Main() {
   k0s_check_config
+  if [[ -f $K0S_CONFIG && $CNI != calico ]] && grep -q '^    provider: calico$' "$K0S_CONFIG"; then
+    clog error "The installed k0s cluster uses Calico. Refusing to replace it with $CNI."
+    exit 1
+  fi
+  if [[ $CNI == calico ]] && systemctl cat k0scontroller.service >/dev/null 2>&1; then
+    k0s_reuse_calico || exit 1
+    k0s_wait_api
+    k0s_wait_ready
+    cni_wait_ready || exit 1
+    kubeconfig_prepare
+    return 0
+  fi
   k0s_prepare_host
   k0s_bin_install
-  k0s_config_render
+  k0s_config_render || exit 1
   k0s_service_install
   k0s_service_start
   k0s_images_import
@@ -533,7 +599,7 @@ function Main() {
     cni_install_cilium
   fi
   k0s_wait_ready
-  cni_wait_ready
+  cni_wait_ready || exit 1
 
   clog info "k0s cluster is up: distro k0s ${K0S_VERSION}, cni ${CNI}"
 }

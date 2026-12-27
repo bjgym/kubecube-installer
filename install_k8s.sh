@@ -846,8 +846,6 @@ ${KUBE_PROXY_CONF}
 EOF
 }
 
-# k8s_calico_pod_cidr makes Calico's IP pool the pod CIDR kubeadm was told.
-#
 # cni_manifest_path resolves the staged CNI manifest. Every curated Calico
 # directory in this repository names it calico.yaml, and the kubeadm builder
 # stages later versions under the same name. Looking for a YAML file in the
@@ -864,15 +862,78 @@ function cni_manifest_path() {
   printf '%s\n' "${manifest}"
 }
 
+# Transform only the calico-node container in the shipped multi-document YAML.
+# Look up the image and env entries first so a custom IP or selector survives a
+# rerun. Calico before 3.22 cannot parse kubernetes-internal-ip, but accepts
+# the kubelet's host IP directly via the Downward API.
+function k8s_calico_node_ip() {
+  local manifest=$1 tmp
+  tmp=$(mktemp "${manifest}.XXXXXX") || return 1
+  if ! awk '
+    NR == FNR {
+      if (/^---/) ds = node = inSystem = container = 0
+      if (/^kind: DaemonSet[[:space:]]*$/) ds = 1
+      if (/^  name: calico-node[[:space:]]*$/) node = 1
+      if (/^  namespace: kube-system[[:space:]]*$/) inSystem = 1
+      if (/^        - name:/) container = ds && node && inSystem && $3 == "calico-node"
+      if (!container) next
+      if (/^          image:/) {
+        images++
+        split($2, tag, /:v/)
+        split(tag[2], version, /[.]/)
+        modern = version[1] + 0 > 3 || (version[1] == 3 && version[2] + 0 >= 22)
+      }
+      if (/^            - name: IP[[:space:]]*$/) { ips++; ip = FNR + 1 }
+      if (/^            - name: IP_AUTODETECTION_METHOD[[:space:]]*$/) { methods++; method = FNR + 1 }
+      if (FNR == ip) autoIP = ($1 == "value:" && $2 ~ /^"?autodetect"?$/)
+      if (FNR == method) defaultMethod = ($1 == "value:" && $2 ~ /^"?first-found"?$/)
+      # Match the order used by kubectl set env on a previously repaired node.
+      if (ip && !endEnv && /^          [a-zA-Z]/) endEnv = FNR
+      next
+    }
+    FNR == 1 {
+      if (images != 1 || ips != 1 || methods > 1) exit 1
+      change = autoIP && (!methods || defaultMethod)
+      if (change && modern && !methods && !endEnv) exit 1
+    }
+    change && !modern && methods && (FNR == method - 1 || FNR == method) { next }
+    change && FNR == ip && !modern {
+      print "              valueFrom:"
+      print "                fieldRef:"
+      print "                  fieldPath: status.hostIP"
+      next
+    }
+    change && modern && FNR == endEnv && !methods {
+      print "            - name: IP_AUTODETECTION_METHOD"
+      print "              value: \"kubernetes-internal-ip\""
+    }
+    change && modern && FNR == method {
+      print "              value: \"kubernetes-internal-ip\""
+      next
+    }
+    { print }
+  ' "$manifest" "$manifest" > "$tmp" || [[ ! -s $tmp ]]; then
+    rm -f "$tmp"
+    clog error "Cannot identify the calico-node image and IPv4 settings in $manifest"
+    return 1
+  fi
+  if cmp -s "$manifest" "$tmp"; then
+    rm -f "$tmp"
+  else
+    chmod --reference="$manifest" "$tmp" && mv -f "$tmp" "$manifest"
+  fi
+}
+
+# Prepare the exact file passed to kubectl on initial installs and reruns.
 # Calico ships its pool commented out and falls back to 192.168.0.0/16, so on a
 # host whose own network is inside that range the pool overlaps it. The two lines
 # are uncommented and set in the staged manifest, and the result is checked rather
 # than assumed: a calico release that renames them fails the install instead of
 # silently picking a pool that collides with the node's addresses.
-function k8s_calico_pod_cidr() {
-  local manifest
+function k8s_calico_prepare_manifest() {
+  local manifest=$1
   [ "${CNI}" = "calico" ] || return 0
-  manifest=$(cni_manifest_path) || return 0
+  k8s_calico_node_ip "$manifest" || return 1
 
   sed -i -E \
     -e "s|^([[:space:]]*)# - name: CALICO_IPV4POOL_CIDR|\1- name: CALICO_IPV4POOL_CIDR|" \
@@ -1075,8 +1136,11 @@ function Install_Kubernetes_Master (){
     clog error "no ${CNI} manifest for ${RELEASE} under /etc/kubecube/manifests/cni/${CNI}/${RELEASE}: the repository curates them up to 1.26 and later versions come from the upstream manifest the builder fetches, so this bundle was built without one"
     exit 1
   fi
-  k8s_calico_pod_cidr
+  k8s_calico_prepare_manifest "$manifest"
   kubectl apply -f "${manifest}" > /dev/null
+  if [[ $CNI == calico ]]; then
+    kubectl -n kube-system rollout status daemonset/calico-node --timeout=10m
+  fi
 
   sleep 7 >/dev/null
   clog debug "inspect node"
