@@ -31,8 +31,8 @@ function params_process() {
     fi
   fi
 
-  # check CNI
-  if [ -z ${CNI} ]; then
+  # Existing clusters already have a network plugin.
+  if [[ ${INSTALL_KUBERNETES:-false} == true && -z ${CNI:-} ]]; then
       clog error "CNI can not be empty"
       exit 1
   fi

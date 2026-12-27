@@ -211,7 +211,48 @@ function render_namespace_pool() {
   done
 }
 
+# Use the same kube-system DaemonSets as netmgmt's runtime verification.
+# CNI is a bundle/install preference and can be stale on an existing cluster.
+function netmgmt_policy_profile() {
+  local requested="${NETMGMT_POLICY_PROFILE:-auto}" names name
+  local calico=false cilium=false router=false
+  case "$requested" in
+    auto) ;;
+    calico|cilium|cilium-1.16-standard|readonly)
+      printf '%s\n' "$requested"
+      return 0 ;;
+    *)
+      clog error "Invalid NETMGMT_POLICY_PROFILE. Use auto, calico, cilium, cilium-1.16-standard or readonly." >&2
+      return 1 ;;
+  esac
+
+  if names=$(kubectl -n kube-system get daemonsets --request-timeout=10s \
+      -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}'); then
+    while IFS= read -r name; do
+      case "$name" in
+        calico-node) calico=true ;;
+        cilium) cilium=true ;;
+        kube-router|kuberouter) router=true ;;
+      esac
+    done <<< "$names"
+    case "$calico:$cilium:$router" in
+      true:false:false) echo calico; return 0 ;;
+      false:true:false) echo cilium; return 0 ;;
+    esac
+  fi
+  clog warn "Cannot identify a single supported CNI in kube-system. Using the readonly netmgmt profile." >&2
+  echo readonly
+}
+
 function render_values() {
+  local profile netmgmt_values=""
+  if [[ ${NETMGMT_ENABLE:-false} == true ]]; then
+    profile=$(netmgmt_policy_profile) || return 1
+    clog info "netmgmt policy profile: $profile"
+    netmgmt_values="netmgmt:
+  policyProfile: \"$profile\""
+  fi
+
   # k0s ships its own metrics-server, and the chart's subchart collides with it:
   # helm refuses to adopt the ServiceAccount k0s already created, and the whole
   # release fails with "exists and cannot be imported into the current release".
@@ -399,6 +440,7 @@ global:
 
   localKubeConfig: $(cat /root/.kube/config | base64 -w 0) # local cluster kubeconfig base64
   pivotKubeConfig: $(cat /root/.kube/config | base64 -w 0) # pivot cluster kubeconfig base64
+${netmgmt_values}
 
 frontend:
   tls:

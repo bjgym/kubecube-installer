@@ -192,6 +192,17 @@ Two versions move together: Cilium 1.16 is the last Cilium line that supports
 Kubernetes 1.28, and k0s 1.28 is the last k0s line whose control-plane taint key
 is still `master`. Raise Kubernetes and Cilium together, never alone.
 
+When `NETMGMT_ENABLE="true"`, the pivot installer checks the running cluster
+on every install or upgrade. With `NETMGMT_POLICY_PROFILE="auto"` (the default),
+the `calico-node` or `cilium` DaemonSet in `kube-system` selects `calico` or
+`cilium` respectively, even if the bundle's `CNI` setting differs. Kube-router,
+mixed or unrecognized installations, and failed lookups select `readonly`.
+An explicit `calico`, `cilium`, `cilium-1.16-standard` or `readonly` bypasses
+detection. The installer writes the resolved value to `netmgmt.policyProfile`.
+This setting does not change the cluster network plugin. Run
+`bash hack/verify-netmgmt-profile.sh` with Helm and the sibling chart to test
+the generated Deployment without a cluster.
+
 ### Joining a cluster to a pivot
 
 `INSTALL_KUBECUBE_PIVOT="true"` installs a pivot. A cluster that should be
