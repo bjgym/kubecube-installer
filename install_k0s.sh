@@ -308,9 +308,7 @@ function k0s_reuse_calico() (
   tmp=$(mktemp -d "${K0S_CONFIG%/*}/.calico.XXXXXXXX") || return 1
   trap 'rm -f "$tmp/k0s.yaml" "$tmp/previous"; rmdir "$tmp"' EXIT
   (K0S_CONFIG="$tmp/k0s.yaml" k0s_config_render) || return 1
-  if cmp -s "$K0S_CONFIG" "$tmp/k0s.yaml"; then
-    systemctl start k0scontroller || return 1
-  else
+  if ! cmp -s "$K0S_CONFIG" "$tmp/k0s.yaml"; then
     if ! sed '/^    calico:$/,+1d' "$tmp/k0s.yaml" | cmp -s - "$K0S_CONFIG"; then
       clog error "Existing k0s settings differ from this installer. Keep the cluster and review its Calico IP selection."
       return 1
@@ -374,7 +372,7 @@ function k0s_service_install() {
 # connections, so the image import that follows has somewhere to land.
 function k0s_service_start() {
   clog info "starting k0s"
-  systemctl start k0scontroller
+  systemctl start k0scontroller || exit 1
 
   local i
   for i in $(seq 1 60); do
@@ -573,16 +571,13 @@ function Main() {
   fi
   if [[ $CNI == calico ]] && systemctl cat k0scontroller.service >/dev/null 2>&1; then
     k0s_reuse_calico || exit 1
-    k0s_wait_api
-    k0s_wait_ready
-    cni_wait_ready || exit 1
-    kubeconfig_prepare
-    return 0
+  else
+    k0s_prepare_host
+    k0s_bin_install
+    k0s_config_render || exit 1
+    k0s_service_install
   fi
-  k0s_prepare_host
-  k0s_bin_install
-  k0s_config_render || exit 1
-  k0s_service_install
+  # An existing controller still needs the new bundle's platform images.
   k0s_service_start
   k0s_images_import
   k0s_wait_api

@@ -73,13 +73,21 @@ done
 
 # Check the actual migration path with a fake service and local config. A
 # running single-node controller must never invoke k0s reset on upgrade.
-source <(sed -n '/^function k0s_reuse_calico()/,/^)/p; /^function Main()/,/^}/p' install_k0s.sh)
+source <(sed -n '/^function k0s_reuse_calico()/,/^)/p; /^function Main()/,/^}/p;
+  /^function k0s_service_start()/,/^}/p; /^function k0s_verify_checksum()/,/^}/p;
+  /^function k0s_images_import()/,/^}/p' install_k0s.sh)
 CNI=calico
-K0S_BIN=fake_k0s
+K0S_BIN=fake_k0s K0S_VERSION=1.28.15
+OFFLINE=true OFFLINE_BUNDLE_DIR="$work"
+mkdir images
+echo 'new platform release' >images/platform.tar
+sha256sum images/platform.tar >bundle.manifest
 fake_k0s() {
   echo "$*" >> calls
   case "$*" in
     "config validate "*) return 0 ;;
+    "ctr -n k8s.io images ls") echo registry.k8s.io/pause:3.8 ;;
+    "ctr -n k8s.io images import $work/images/platform.tar") [[ ${import_error:-false} == false ]] ;;
     *"get daemonset/calico-node"*) echo kubernetes-internal-ip ;;
     *"rollout status daemonset/calico-node"*) [[ ${broken:-false} == false ]] ;;
     *) fail "unexpected k0s operation $*" ;;
@@ -88,14 +96,15 @@ fake_k0s() {
 systemctl() {
   echo "$*" >> calls
   case "$1" in
-    cat|start) return 0 ;;
+    cat) return 0 ;;
+    start) [[ ${start_error:-false} == false ]] ;;
     show) echo "argv[]=k0s controller --single --config $K0S_CONFIG ;" ;;
     restart) [[ ${restart_error:-false} == false ]] ;;
     *) fail "unexpected service operation $*" ;;
   esac
 }
 k0s_check_config() { :; }
-k0s_wait_api() { :; }
+k0s_wait_api() { echo wait-api >> calls; }
 k0s_wait_ready() { :; }
 kubeconfig_prepare() { :; }
 k0s_prepare_host() { touch reinstalled; fail 'reinstalled k0s'; }
@@ -112,6 +121,13 @@ Main
 cmp expected "$K0S_CONFIG"
 Main
 [[ $(grep -c '^restart ' calls) == 1 ]] || fail 'second run restarted k0s'
+[[ $(grep -Ec '^ctr .* images import ' calls) == 2 ]] || fail 'missing offline image import on migration or rerun'
+awk '/^ctr .* images import / { imports++ } /^wait-api$/ { if (++waits != imports) bad = 1 }
+     END { exit (bad || waits != 2) }' calls ||
+  fail 'waited for the API before importing offline images'
+if (start_error=true Main); then fail 'ignored failed start'; fi
+if (import_error=true Main); then fail 'ignored a failed offline import'; fi
+OFFLINE=false import_error=true Main
 if (broken=true Main); then fail 'ignored failed rollout'; fi
 sed 's/kubernetes-internal-ip/interface=ens5/' expected > "$K0S_CONFIG"
 if (Main); then fail 'overwrote a site-specific configuration'; fi
