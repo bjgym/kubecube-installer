@@ -66,6 +66,8 @@ NGINX_VERSION=${NGINX_VERSION:-1.27}
 # kubecube-front is still a valid bundle, with the feature off.
 FRONTEND_ENABLE=${FRONTEND_ENABLE:-false}
 BUNDLE_AGENTENV_ENABLE=${AGENTENV_ENABLE:-}
+BUNDLE_AGENTENV_CLOUD_IDE_ENABLE=${AGENTENV_CLOUD_IDE_ENABLE:-}
+BUNDLE_AGENTENV_CLOUD_IDE_REQUIRE_PRESETS=${AGENTENV_CLOUD_IDE_REQUIRE_PRESETS:-}
 BUNDLE_MCP_ENABLE=${MCP_ENABLE:-}
 BUNDLE_AGENTENV_LEGACY_RUNTIMES=${AGENTENV_LEGACY_RUNTIMES:-}
 BUNDLE_AGENTENV_LOCAL_TOOL_IMPORT=${AGENTENV_LOCAL_TOOL_IMPORT:-}
@@ -91,6 +93,8 @@ source <(sed 's/\r$//' "${INSTALLER_DIR}/install.conf")
 KUBERNETES_DISTRO=${BUNDLE_DISTRO:-${KUBERNETES_DISTRO}}
 KUBERNETES_VERSION=${BUNDLE_KUBERNETES_VERSION:-${KUBERNETES_VERSION}}
 AGENTENV_ENABLE=${BUNDLE_AGENTENV_ENABLE:-${AGENTENV_ENABLE:-false}}
+AGENTENV_CLOUD_IDE_ENABLE=${BUNDLE_AGENTENV_CLOUD_IDE_ENABLE:-${AGENTENV_CLOUD_IDE_ENABLE:-true}}
+AGENTENV_CLOUD_IDE_REQUIRE_PRESETS=${BUNDLE_AGENTENV_CLOUD_IDE_REQUIRE_PRESETS:-${AGENTENV_CLOUD_IDE_REQUIRE_PRESETS:-false}}
 MCP_ENABLE=${BUNDLE_MCP_ENABLE:-${MCP_ENABLE:-false}}
 # Opt into legacy images only for upgrades that still need them.
 AGENTENV_LEGACY_RUNTIMES=${BUNDLE_AGENTENV_LEGACY_RUNTIMES:-${AGENTENV_LEGACY_RUNTIMES:-false}}
@@ -319,6 +323,13 @@ function fetch() {
 function pull_with_fallback() {
   local target=$1
   shift
+  # Docker on a containerd image store will happily pull a single-architecture
+  # image for another platform. Several mirrors carry the ingress images as
+  # amd64-only manifests under tags whose upstream registries publish arm64;
+  # taking the first successful pull leaves an ARM64 bundle with images the
+  # bundle's containerd cannot import. Pin the platform and verify what Docker
+  # actually resolved before accepting a source.
+  local want="linux/${ARCH}"
   # Only reuse an exact upstream reference that is also one of the sources this
   # call would pull. That covers the Kubernetes, Calico and pause images, whose
   # tags are the version. Anything under the project's own registry
@@ -334,14 +345,19 @@ function pull_with_fallback() {
   done
   if [ "${exact}" = "true" ] \
     && [ "${target#"${IMAGE_REGISTRY}/"}" = "${target}" ] \
-    && [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${target}" 2> /dev/null)" = "linux/${ARCH}" ]; then
+    && [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${target}" 2> /dev/null)" = "${want}" ]; then
     log "have image ${target} (linux/${ARCH}), not pulling it again"
     return 0
   fi
-  local source
+  local source actual
   for source in "$@"; do
     log "pulling ${source}"
-    if docker pull "${source}" > /dev/null 2>&1; then
+    if docker pull --platform "${want}" "${source}" > /dev/null 2>&1; then
+      actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${source}" 2> /dev/null || true)
+      if [ "${actual}" != "${want}" ]; then
+        warn "${source} resolved to ${actual:-an unknown platform}, expected ${want}; trying the next source"
+        continue
+      fi
       docker tag "${source}" "${target}"
       return 0
     fi
@@ -687,9 +703,17 @@ EOF
 
   local warden_dependence_image="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-dependence:$(tag_for warden-dependence)"
   log "staging warden-dependence"
-  stage_optional_image "${warden_dependence_image}" \
-    "docker.1ms.run/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}" \
+  local warden_dependence_sources=(
+    "docker.1ms.run/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}"
     "docker.io/kubecube/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}"
+  )
+  # Upstream publishes no linux/arm64 manifest for this image. The project
+  # registry carries the ARM64 build under the chart's tag, so an ARM64
+  # builder has to use it or the member loses its install-dependence job.
+  if [ "${ARCH}" = "arm64" ]; then
+    warden_dependence_sources+=("${IMAGE_REGISTRY}/${IMAGE_PROJECT}/warden-dependence:${WARDEN_DEPENDENCE_IMAGE_TAG}")
+  fi
+  stage_optional_image "${warden_dependence_image}" "${warden_dependence_sources[@]}"
 
   local ingress_controller_image="${IMAGE_REGISTRY}/${IMAGE_PROJECT}/ingress-nginx-controller:$(tag_for ingress-nginx-controller)"
   log "staging ingress-nginx-controller"
@@ -764,6 +788,7 @@ EOF
         "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-envd:$(tag_for agentenv)"
         "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-browser:$(tag_for agentenv)"
         "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:$(tag_for agentenv)"
+        "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-ide-vscode:$(tag_for agentenv)"
       )
       if [ "${AGENTENV_LEGACY_RUNTIMES}" = "true" ]; then
         push_images+=(
@@ -1023,6 +1048,15 @@ function build_agentenv_images() {
     fi
   done
 
+  local ide_df="${ctx}/images/ide-vscode/Dockerfile"
+  if [ -f "${ide_df}" ]; then
+    log "building agentenv-ide-vscode image (${ARCH})"
+    docker build -t "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-ide-vscode:$(tag_for agentenv)" \
+      --build-arg "BUILDPLATFORM=linux/${ARCH}" \
+      --build-arg "BASE_IMAGE=${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:$(tag_for agentenv)" \
+      -f "${ide_df}" "${ctx}"
+  fi
+
   # Flatten upstream repositories to match the chart's global.images names.
   local source
   for source in "${agentenv_upstream_images[@]}"; do
@@ -1175,11 +1209,17 @@ function build_k0s_component_images() {
 function save_archive() {
   local out=$1
   shift
+  local ref actual
+  for ref in "$@"; do
+    actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${ref}" 2> /dev/null || true)
+    if [ "${actual}" != "linux/${ARCH}" ]; then
+      die "refusing to export ${ref}: image is ${actual:-missing}, expected linux/${ARCH}"
+    fi
+  done
   local raw="${out}.raw"
   docker save -o "${raw}" "$@"
   python3 "${INSTALLER_DIR}/normalize-image-tar.py" "${raw}" "${out}"
   rm -f "${raw}"
-  local ref
   for ref in "$@"; do printf 'included %s (%s)\n' "$ref" "${out##*/}" >> "$OUT/bundle.images"; done
 }
 
@@ -1262,6 +1302,7 @@ function save_images() {
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-envd:$(tag_for agentenv)"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-browser:$(tag_for agentenv)"
       "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-runtime-ubuntu:$(tag_for agentenv)"
+      "${IMAGE_REGISTRY}/${IMAGE_PROJECT}/agentenv-ide-vscode:$(tag_for agentenv)"
       "docker.io/library/redis:7.2-alpine"
       "mysql-custom:8-1"
       "postgres-custom:14"
@@ -1443,6 +1484,8 @@ EOF
 CLOUDSHELL_ENABLE="true"
 FRONTEND_ENABLE="${FRONTEND_ENABLE}"
 AGENTENV_ENABLE="${AGENTENV_ENABLE}"
+AGENTENV_CLOUD_IDE_ENABLE="${AGENTENV_CLOUD_IDE_ENABLE}"
+AGENTENV_CLOUD_IDE_REQUIRE_PRESETS="${AGENTENV_CLOUD_IDE_REQUIRE_PRESETS}"
 MCP_ENABLE="${MCP_ENABLE}"
 # The exclusive local namespace pool for dedicated_ns and AI working
 # environments travels with the bundle: the chart pre-provisions every listed
@@ -1563,6 +1606,17 @@ function repack_installer_only() {
   check_repack_value "${conf}" CLOUDSHELL_ENABLE "${CLOUDSHELL_ENABLE}"
   check_repack_value "${conf}" FRONTEND_ENABLE "${FRONTEND_ENABLE}"
   check_repack_value "${conf}" AGENTENV_ENABLE "${AGENTENV_ENABLE}"
+  local cloud_ide_conf cloud_ide_presets_conf
+  cloud_ide_conf=$(last_conf_value "${conf}" AGENTENV_CLOUD_IDE_ENABLE)
+  cloud_ide_conf=${cloud_ide_conf:-true}
+  if [ "${cloud_ide_conf}" != "${AGENTENV_CLOUD_IDE_ENABLE}" ]; then
+    die "repack mismatch in ${conf#"${OUT}/"}: AGENTENV_CLOUD_IDE_ENABLE is '${cloud_ide_conf}', this build expects '${AGENTENV_CLOUD_IDE_ENABLE}'; refusing to change installer scripts over different artifacts or a customized bundle"
+  fi
+  cloud_ide_presets_conf=$(last_conf_value "${conf}" AGENTENV_CLOUD_IDE_REQUIRE_PRESETS)
+  cloud_ide_presets_conf=${cloud_ide_presets_conf:-false}
+  if [ "${cloud_ide_presets_conf}" != "${AGENTENV_CLOUD_IDE_REQUIRE_PRESETS}" ]; then
+    die "repack mismatch in ${conf#"${OUT}/"}: AGENTENV_CLOUD_IDE_REQUIRE_PRESETS is '${cloud_ide_presets_conf}', this build expects '${AGENTENV_CLOUD_IDE_REQUIRE_PRESETS}'; refusing to change installer scripts over different artifacts or a customized bundle"
+  fi
   # Bundles built before MCP_ENABLE existed hardcoded false; treat the missing
   # key as false so repacking them is safe, while never allowing a true value
   # to be silently dropped.

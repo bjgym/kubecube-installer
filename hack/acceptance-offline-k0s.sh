@@ -237,18 +237,27 @@ else
   bad "the warden's webhook configuration is missing"
 fi
 
-# 7 Fail and 2 Ignore is what the chart renders: five platform webhooks, four warden
-# ones, and one Ignore in each. A count mismatch means a webhook is missing or a
-# policy drifted, and both are the difference between the control plane validating
-# quota and not validating it.
-policies=$(kubectl get validatingwebhookconfigurations \
-  -o jsonpath='{.items[*].webhooks[*].failurePolicy}' 2> /dev/null || true)
-fails=$(printf '%s\n' ${policies} | grep -c '^Fail$' || true)
-ignores=$(printf '%s\n' ${policies} | grep -c '^Ignore$' || true)
-if [ "${fails}" -eq 7 ] && [ "${ignores}" -eq 2 ]; then
-  ok "webhook failurePolicy matches the chart: 7 Fail, 2 Ignore"
+# Count only the platform's and the warden's configurations. The ingress subchart
+# installs its own admission webhook, and adding it to a cluster-wide total made
+# the count depend on an optional component. The chart renders 13 platform
+# webhooks (12 Fail, 1 Ignore) and 6 warden webhooks (3 Fail, 3 Ignore). A count
+# mismatch means a webhook is missing or its policy drifted.
+platform_policies=$(kubectl get validatingwebhookconfiguration kubecube-validating-webhook-configuration \
+  -o jsonpath='{.webhooks[*].failurePolicy}' 2> /dev/null || true)
+warden_policies=$(kubectl get validatingwebhookconfiguration warden-validating-webhook-configuration \
+  -o jsonpath='{.webhooks[*].failurePolicy}' 2> /dev/null || true)
+function count_policy() {
+  printf '%s\n' "${1}" | tr ' ' '\n' | grep -c "^${2}$" || true
+}
+platform_fails=$(count_policy "${platform_policies}" Fail)
+platform_ignores=$(count_policy "${platform_policies}" Ignore)
+warden_fails=$(count_policy "${warden_policies}" Fail)
+warden_ignores=$(count_policy "${warden_policies}" Ignore)
+if [ "${platform_fails}" -eq 12 ] && [ "${platform_ignores}" -eq 1 ] \
+  && [ "${warden_fails}" -eq 3 ] && [ "${warden_ignores}" -eq 3 ]; then
+  ok "webhook failurePolicy matches the chart: platform 12 Fail/1 Ignore, warden 3 Fail/3 Ignore"
 else
-  bad "webhook failurePolicy is ${fails} Fail and ${ignores} Ignore; the chart renders 7 and 2"
+  bad "webhook failurePolicy is platform ${platform_fails} Fail/${platform_ignores} Ignore, warden ${warden_fails} Fail/${warden_ignores} Ignore; the chart renders 12/1 and 3/3"
 fi
 
 # ------------------------------------------------------------------- the API

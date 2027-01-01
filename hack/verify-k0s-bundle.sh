@@ -11,8 +11,8 @@
 # that every staged script parses, the charts render, the image archives are
 # docker archives, and that the tag in bundle.env is the tag inside them.
 #
-# Needs: a built bundle, and bash, tar and sha256sum. helm is taken from the
-# bundle's bin/ when present, otherwise from PATH. --load-images additionally
+# Needs: a built bundle, and bash, tar, sha256sum and python3. helm is taken from
+# the bundle's bin/ when present, otherwise from PATH. --load-images additionally
 # needs a running docker and loads the platform archive into its image store.
 #
 # Run:
@@ -94,7 +94,7 @@ fi
 
 echo "== layout =="
 for p in entry.sh install.conf bundle.env bundle.manifest \
-  cleanup-blank.sh manifests/install.sh manifests/install_k0s.sh manifests/install_kubecube.sh manifests/install.conf \
+  manifests/cleanup-blank.sh manifests/install.sh manifests/install_k0s.sh manifests/install_kubecube.sh manifests/install.conf \
   "k0s/${k0s_bin}" charts/kubecube-chart/Chart.yaml charts/cilium/Chart.yaml charts/cilium-values.yaml \
   charts/third-charts.tar.gz bin/helm bin/kubectl images; do
   if [ -e "${OUT}/${p}" ]; then ok "${p}"; else bad "${p} missing"; fi
@@ -203,18 +203,81 @@ for t in "${OUT}"/images/*.tar; do
 done
 [ "${images}" -gt 0 ] || bad "no image archives under ${OUT}/images"
 
+echo "== image architecture =="
+image_arch=$(awk -F= '/^ARCH=/ {print $2}' "${OUT}/bundle.env" 2> /dev/null | tail -1 || true)
+if [ -z "${image_arch}" ]; then
+  bad "bundle.env does not record ARCH"
+elif ! command -v python3 > /dev/null 2>&1; then
+  bad "python3 is required to check image architecture"
+else
+  if arch_report=$(python3 - "${OUT}" "${image_arch}" <<'PY'
+import glob
+import json
+import os
+import sys
+import tarfile
+
+bundle, expected = sys.argv[1], sys.argv[2]
+paths = sorted(glob.glob(os.path.join(bundle, "images", "*.tar")))
+offline = os.path.join(bundle, "offline", "offline_images.tar")
+if os.path.exists(offline):
+    paths.append(offline)
+
+bad = []
+seen = 0
+for path in paths:
+    try:
+        with tarfile.open(path) as archive:
+            manifest = json.load(archive.extractfile("manifest.json"))
+            for entry in manifest:
+                seen += 1
+                tag = (entry.get("RepoTags") or ["<no tag>"])[0]
+                try:
+                    config = json.load(archive.extractfile(entry["Config"]))
+                except Exception as exc:
+                    bad.append(f"{tag}: unreadable image config ({exc})")
+                    continue
+                actual = config.get("architecture") or "unknown"
+                if actual != expected:
+                    bad.append(f"{tag}: {actual}")
+    except Exception as exc:
+        bad.append(f"{os.path.basename(path)}: unreadable archive ({exc})")
+
+if bad:
+    print("\n".join(bad))
+    raise SystemExit(1)
+print(seen)
+PY
+  ); then
+    ok "all ${arch_report} images declare ${image_arch}"
+  else
+    while IFS= read -r line; do
+      [ -n "${line}" ] && bad "image architecture: ${line}"
+    done <<< "${arch_report}"
+    [ -n "${arch_report}" ] || bad "image archives contain a non-${image_arch} image"
+  fi
+fi
+
 # The control plane always uses the bundle tag. Other images can use chart tags.
 echo "== tag agreement =="
 if [ -f "${OUT}/images/platform.tar" ]; then
   platform_manifest=$(tar -xOf "${OUT}/images/platform.tar" manifest.json)
+  # AgentEnv images travel in agentenv.tar, separately from the platform set.
+  # Match enabled components against every archive the bundle will import.
+  all_image_manifests=$(
+    for t in "${OUT}"/images/*.tar; do
+      [ -f "${t}" ] || continue
+      tar -xOf "${t}" manifest.json 2> /dev/null || true
+    done
+  )
   for component in CLOUDSHELL FRONTEND MCP NETMGMT AGENTENV; do
     case "$(final_value "${component}_ENABLE")" in
       true)
         image=$(echo "${component}" | tr '[:upper:]' '[:lower:]')
-        if grep -Fq "/${image}:" <<< "${platform_manifest}"; then
+        if grep -Fq "/${image}:" <<< "${all_image_manifests}"; then
           ok "enabled ${image} is staged"
         else
-          bad "enabled ${image} missing from platform.tar"
+          bad "enabled ${image} missing from the image archives"
         fi ;;
       false|"") ;;
       *) bad "invalid ${component}_ENABLE" ;;

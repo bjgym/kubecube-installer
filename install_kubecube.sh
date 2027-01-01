@@ -373,6 +373,7 @@ global:
     envd: agentenv-envd:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     agentenvBrowser: agentenv-browser:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     agentenvRuntimeUbuntu: agentenv-runtime-ubuntu:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
+    agentenvIdeVscode: agentenv-ide-vscode:${KUBECUBE_AGENTENV_TAG:-${KUBECUBE_IMAGE_TAG}}
     # Every other image the AgentEnv templates and runtime pods can request.
     agentenvPostgres: postgres:16-alpine
     agentenvCoreDNS: coredns:v1.11.1
@@ -453,6 +454,8 @@ frontend:
 # environments; the chart receives it as a list and passes the same names to the
 # backend as comma-separated AGENTENV_LOCAL_NAMESPACE_POOL.
 agentenv:
+  cloudIDE:
+    enabled: "${AGENTENV_CLOUD_IDE_ENABLE:-true}"
   # The installer uses the local pivot-cluster ServiceAccount identity, not the
   # Helm-provisioned KubeCube user identity the chart selects by default.
   cubeServiceAccount:

@@ -108,6 +108,15 @@ bundle_plan() {
         fi
       done
       if [[ ${INSTALL_KUBECUBE_MEMBER:-false} == true ]]; then return 0; fi
+      if [[ ${AGENTENV_ENABLE:-false} == true && ${AGENTENV_CLOUD_IDE_ENABLE:-true} == true ]]; then
+        if ! grep -Eq "^included .*/agentenv-ide-vscode:" "$root/bundle.images"; then
+          echo "Missing agentenv-ide-vscode image. Rebuild the bundle with it or set AGENTENV_CLOUD_IDE_ENABLE=false." >&2
+          return 2
+        fi
+        if [[ ${OFFLINE:-false} == true && ${AGENTENV_TOOL_SOURCE_MODE:-offline} == offline ]]; then
+          check_agentenv_cloud_ide_presets "$root" || return 2
+        fi
+      fi
       for component in ingress-nginx-controller ingress-nginx-kube-webhook-certgen frontend cloudshell agentenv agentenv-envd agentenv-browser agentenv-runtime-ubuntu netmgmt rancher-local-path-provisioner busybox metrics-server; do
         case "$component" in
           ingress*) flag=INGRESS_CONTROLLER_ENABLE ;;
@@ -128,4 +137,228 @@ bundle_plan() {
       echo 'Legacy bundle without bundle.images. Verify enabled images before installation.' >&2
     fi
   fi
+}
+
+# _ide_presets_json_languages prints the preset languages named by a JSON
+# manifest. Mode "generic" scans the whole document; mode "manifest" restricts
+# the search to entries that name ide-presets. Returns 1 when the file is empty
+# or not valid JSON.
+_ide_presets_json_languages() {
+  local file=$1 mode=$2 compact first last
+  [[ -s $file ]] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$file" "$mode" <<'PY'
+import json
+import re
+import sys
+
+path, mode = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+except Exception:
+    raise SystemExit(1)
+
+languages = {"go", "java", "python", "node"}
+found = set()
+
+
+def add_tokens(text):
+    for token in re.split(r"[^A-Za-z0-9_-]+", text):
+        token = token.lower()
+        if token in languages:
+            found.add(token)
+
+
+def walk_all(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                add_tokens(key)
+            walk_all(item)
+    elif isinstance(value, list):
+        for item in value:
+            walk_all(item)
+    elif isinstance(value, str):
+        add_tokens(value)
+
+
+def names_ide_presets(text):
+    lowered = text.lower().replace("-", "").replace("_", "")
+    return "idepreset" in lowered
+
+
+def walk_ide(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str) and names_ide_presets(key):
+                add_tokens(key)
+                walk_all(item)
+            else:
+                walk_ide(item)
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, str) and names_ide_presets(item):
+                add_tokens(item)
+            else:
+                walk_ide(item)
+    elif isinstance(value, str) and names_ide_presets(value):
+        add_tokens(value)
+
+
+if mode == "generic":
+    walk_all(data)
+else:
+    walk_ide(data)
+
+for language in sorted(found):
+    print(language)
+PY
+    return $?
+  fi
+  compact=$(tr -d '[:space:]' < "$file") || return 1
+  [[ -n $compact ]] || return 1
+  first=${compact:0:1}
+  last=${compact: -1}
+  case "$first:$last" in
+    '{:}'|'[':']') ;;
+    *) return 1 ;;
+  esac
+  if [[ $mode == manifest ]] && ! grep -Eqi 'ide[-_]?presets?' "$file"; then
+    return 0
+  fi
+  awk '
+    BEGIN {
+      count = split("go java python node", languages, " ")
+      for (i = 1; i <= count; i++) wanted[languages[i]] = 1
+    }
+    {
+      lowered = tolower($0)
+      gsub(/[^a-z0-9]+/, " ", lowered)
+      tokens = split(lowered, words, " ")
+      for (i = 1; i <= tokens; i++) {
+        if (words[i] in wanted) found[words[i]] = 1
+      }
+    }
+    END { for (language in found) print language }
+  ' "$file"
+}
+
+# _ide_presets_dir_has_language reports whether a preset directory carries a
+# non-empty payload for the given language, either <lang>/<arch>.tar.gz or a
+# language-named archive/file.
+_ide_presets_dir_has_language() {
+  local dir=$1 language=$2 candidate
+  if [[ -d $dir/$language ]] && [[ -n $(find "$dir/$language" -type f -size +0c -print -quit 2>/dev/null) ]]; then
+    return 0
+  fi
+  [[ -f $dir/$language && -s $dir/$language ]] && return 0
+  for candidate in "$dir/$language".* "$dir/$language"-* "$dir/$language"_*; do
+    [[ -f $candidate && -s $candidate ]] && return 0
+  done
+  for candidate in "$dir/$language.tar.gz" "$dir/$language.tgz" "$dir/$language.zip" "$dir/$language.json"; do
+    [[ -s $candidate ]] && return 0
+  done
+  return 1
+}
+
+# _ide_presets_text_languages extracts preset languages from lines naming
+# ide-presets in a plain-text manifest such as bundle.tools.
+_ide_presets_text_languages() {
+  local file=$1
+  [[ -s $file ]] || return 1
+  awk '
+    BEGIN {
+      count = split("go java python node", languages, " ")
+      for (i = 1; i <= count; i++) wanted[languages[i]] = 1
+    }
+    {
+      lowered = tolower($0)
+      if (index(lowered, "ide-preset") == 0 && index(lowered, "idepreset") == 0 && index(lowered, "ide_preset") == 0) next
+      gsub(/[^a-z0-9]+/, " ", lowered)
+      tokens = split(lowered, words, " ")
+      for (i = 1; i <= tokens; i++) {
+        if (words[i] in wanted) found[words[i]] = 1
+      }
+    }
+    END { for (language in found) print language }
+  ' "$file"
+}
+
+# check_agentenv_cloud_ide_presets validates the bundle's offline ide-presets
+# payload. A required payload must exist and name all four languages; an
+# optional payload that is present is still validated and must not be corrupt.
+check_agentenv_cloud_ide_presets() {
+  local root=$1 tools="$root/tools" require=${AGENTENV_CLOUD_IDE_REQUIRE_PRESETS:-false}
+  local found=0 languages="" output="" language missing="" first
+  if [[ -f $tools/ide-presets.json ]]; then
+    found=1
+    if ! output=$(_ide_presets_json_languages "$tools/ide-presets.json" generic); then
+      echo 'Invalid offline ide-presets manifest tools/ide-presets.json: empty or not valid JSON.' >&2
+      return 2
+    fi
+    languages="${languages}${output}"$'\n'
+  fi
+  if [[ -d $tools/ide-presets ]]; then
+    found=1
+    for language in go java python node; do
+      if _ide_presets_dir_has_language "$tools/ide-presets" "$language"; then
+        languages="${languages}${language}"$'\n'
+      fi
+    done
+  elif [[ -f $tools/ide-presets ]]; then
+    found=1
+    if [[ ! -s $tools/ide-presets ]]; then
+      echo 'Invalid offline ide-presets payload tools/ide-presets: empty file.' >&2
+      return 2
+    fi
+    first=$(tr -d '[:space:]' < "$tools/ide-presets" | cut -c1)
+    if [[ $first == '{' || $first == '[' ]]; then
+      if ! output=$(_ide_presets_json_languages "$tools/ide-presets" generic); then
+        echo 'Invalid offline ide-presets manifest tools/ide-presets: empty or not valid JSON.' >&2
+        return 2
+      fi
+    elif ! output=$(_ide_presets_text_languages "$tools/ide-presets"); then
+      echo 'Invalid offline ide-presets payload tools/ide-presets: empty or unreadable.' >&2
+      return 2
+    fi
+    languages="${languages}${output}"$'\n'
+  fi
+  if [[ -f $tools/manifest.json ]] && grep -Eqi 'ide[-_]?presets?' "$tools/manifest.json"; then
+    found=1
+    if ! output=$(_ide_presets_json_languages "$tools/manifest.json" manifest); then
+      echo 'Invalid offline ide-presets entry in tools/manifest.json: empty or not valid JSON.' >&2
+      return 2
+    fi
+    languages="${languages}${output}"$'\n'
+  fi
+  if [[ -f $root/bundle.tools ]] && grep -Eqi 'ide[-_]?presets?' "$root/bundle.tools"; then
+    found=1
+    if ! output=$(_ide_presets_text_languages "$root/bundle.tools"); then
+      echo 'Invalid offline ide-presets entry in bundle.tools: empty or unreadable.' >&2
+      return 2
+    fi
+    languages="${languages}${output}"$'\n'
+  fi
+  if [[ $found == 0 ]]; then
+    if [[ $require == true ]]; then
+      echo 'Missing offline ide-presets payload in the bundle with all four languages (go, java, python, node). Rebuild the bundle with ide-presets or set AGENTENV_CLOUD_IDE_REQUIRE_PRESETS=false.' >&2
+      return 2
+    fi
+    return 0
+  fi
+  for language in go java python node; do
+    if ! printf '%s\n' "$languages" | grep -qx "$language"; then
+      missing="${missing:+$missing, }$language"
+    fi
+  done
+  if [[ -n $missing ]]; then
+    if [[ $require == true ]]; then
+      echo "Incomplete offline ide-presets payload: missing preset language(s): ${missing}. Rebuild the bundle with go, java, python and node presets or set AGENTENV_CLOUD_IDE_REQUIRE_PRESETS=false." >&2
+    else
+      echo "Invalid offline ide-presets payload: missing preset language(s): ${missing}. Rebuild the bundle or remove the incomplete ide-presets payload." >&2
+    fi
+    return 2
+  fi
+  return 0
 }

@@ -50,6 +50,31 @@ misconfiguration fails visibly at seed rather than silently opening the tenant
 boundary. No cluster network is hardcoded, and a deployment without the pool
 renders the variable nowhere. See the [chart README](https://github.com/kubecube-io/kubecube-chart) for what each key adds. The platform is installed with `helm upgrade --install`, so a rerun converges and `helm rollback` has the earlier revisions.
 
+`AGENTENV_CLOUD_IDE_ENABLE` (default `"true"`) is rendered as
+`agentenv.cloudIDE.enabled`, and `install_kubecube.sh` resolves
+`global.images.agentenvIdeVscode` from `KUBECUBE_AGENTENV_TAG` (falling back to
+`KUBECUBE_IMAGE_TAG`) so offline bundles use the image they staged.
+`build-offline-bundle.sh` includes `agentenv-ide-vscode` with the other AgentEnv
+component images when `AGENTENV_ENABLE="true"` and records
+`AGENTENV_CLOUD_IDE_ENABLE` and `AGENTENV_CLOUD_IDE_REQUIRE_PRESETS` in the
+bundle's `install.conf`.
+
+When an offline bundle has `AGENTENV_ENABLE="true"` and the cloud IDE is enabled,
+`install-plan.sh` preflight requires an `agentenv-ide-vscode` entry in
+`bundle.images`, exiting `2` with `Missing agentenv-ide-vscode image. Rebuild the
+bundle with it or set AGENTENV_CLOUD_IDE_ENABLE=false.` when it is absent. With
+`OFFLINE="true"` and `AGENTENV_TOOL_SOURCE_MODE="offline"`, the same preflight
+checks the bundle's offline `ide-presets` payload: `tools/ide-presets.json`,
+`tools/ide-presets/` (non-empty per-language payloads), or an `ide-presets`
+entry in `tools/manifest.json` or `bundle.tools`. Setting
+`AGENTENV_CLOUD_IDE_REQUIRE_PRESETS="true"` requires the payload and all four
+languages (`go`, `java`, `python`, `node`), failing with exit `2` and naming each
+missing language. The default `"false"` allows an absent payload but still
+validates a present one, so an empty, corrupt or incomplete `ide-presets` entry
+blocks the install instead of failing later. Run
+`bash hack/verify-agentenv-cloud-ide-bundle.sh` to check these preflight paths
+and the rendered cloud IDE switch without a cluster.
+
 The monitoring addon's Alertmanager secret hook uses a kubectl-tools image whose
 architecture must match the node. `install_kubecube.sh` renders
 `global.images.kubectlTools` from `KUBECUBE_KUBECTL_TOOLS_IMAGE` (a full

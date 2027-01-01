@@ -25,6 +25,19 @@
   `install.conf` and compares it in repack mode. The `mcp` image remains staged
   while the switch is off; the switch changes no authentication mode and the
   existing `helm upgrade --install --wait` remains the readiness gate.
+- carry the AgentEnv companion Cloud IDE through the offline installer:
+  `AGENTENV_CLOUD_IDE_ENABLE` (default `"true"`) renders as
+  `agentenv.cloudIDE.enabled`, and `install_kubecube.sh` resolves
+  `global.images.agentenvIdeVscode` together with the other AgentEnv images.
+  `build-offline-bundle.sh` stages `agentenv-ide-vscode` with the AgentEnv image
+  set when `AGENTENV_ENABLE="true"` and carries the cloud IDE settings into the
+  bundle configuration. `install-plan.sh` preflight requires the
+  `agentenv-ide-vscode` entry in `bundle.images` when AgentEnv and the cloud IDE
+  are enabled, and rejects a missing, empty, corrupt or incomplete offline
+  `ide-presets` payload when present; `AGENTENV_CLOUD_IDE_REQUIRE_PRESETS="true"`
+  makes the four-language (`go`, `java`, `python`, `node`) preset payload
+  mandatory. `hack/verify-agentenv-cloud-ide-bundle.sh` verifies the preflight
+  cases without a cluster.
 - allow a new k0s pivot to install metrics-server with the Helm release via
   `K0S_HELM_METRICS_SERVER`, preserving the built-in provider by default.
 - render the monitoring Alertmanager secret-hook image for the target
@@ -131,6 +144,18 @@
   scoped-credential acceptance, and the egress blocker they use
 
 ## BugFix
+- count the platform and warden webhook configurations separately in the
+  offline k0s acceptance; the old cluster-wide 7/2 total failed a healthy install
+  once the chart grew to 13+6 webhooks and the optional ingress subchart added
+  its own admission webhook
+- pin every fallback image pull to `linux/arm64` or `linux/amd64` and reject a
+  source that resolves to another platform, so an ARM64 bundle cannot carry an
+  ingress image the target containerd skips; refuse to export non-target
+  architectures, and make the bundle verifier check every image config
+- find the ARM64 `warden-dependence` image in the project registry under its
+  chart tag when the upstream image has no `linux/arm64` manifest; the builder
+  otherwise skipped it and a member lost the image for its install-dependence
+  bootstrap
 - `build-offline-bundle.sh` defaults `BUNDLE_MINIMAL` and can build a full
   kubeadm bundle that installs the platform. The kubeadm bundle selects its
   bundled containerd instead of the docker tarball it never carried,
